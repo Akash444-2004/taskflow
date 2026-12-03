@@ -15,7 +15,8 @@ $dbPassword = Resolve-DatabasePassword
 Set-TaskFlowEnvironment -DatabasePassword $dbPassword
 
 # 2. Pre-flight checks: fail fast with a clear message instead of a broken stack.
-Assert-PostgreSqlReachable -Port 5432
+$db = Get-DatabaseEndpoint
+Assert-PostgreSqlReachable -HostName $db.Host -Port $db.Port
 Ensure-FrontendDependencies
 Assert-PortFree -Port 8080 -Purpose "the API"
 Assert-PortFree -Port 5173 -Purpose "the web app"

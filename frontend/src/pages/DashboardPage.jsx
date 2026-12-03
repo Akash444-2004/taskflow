@@ -13,7 +13,7 @@ import {
   Users
 } from "lucide-react";
 import PageHeader from "../components/ui/PageHeader";
-import Badge, { ProjectStatusBadge, TaskPriorityBadge, TaskStatusBadge } from "../components/ui/Badge";
+import { ProjectStatusBadge, TaskPriorityBadge, TaskStatusBadge } from "../components/ui/Badge";
 import EmptyState from "../components/ui/EmptyState";
 import Skeleton, { SkeletonStatCards } from "../components/ui/Skeleton";
 import { useAuth } from "../context/AuthContext";

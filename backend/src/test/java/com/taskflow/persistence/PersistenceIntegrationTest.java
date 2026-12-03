@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.time.Instant;
 import java.time.LocalDate;
-import java.util.List;
 import java.util.UUID;
 
 import org.junit.jupiter.api.Test;
@@ -21,8 +20,10 @@ import org.springframework.transaction.annotation.Transactional;
 import com.taskflow.entity.Comment;
 import com.taskflow.entity.Project;
 import com.taskflow.entity.ProjectMember;
+import com.taskflow.entity.Project_;
 import com.taskflow.entity.RefreshToken;
 import com.taskflow.entity.Task;
+import com.taskflow.entity.Task_;
 import com.taskflow.entity.User;
 import com.taskflow.enums.ProjectRole;
 import com.taskflow.enums.ProjectStatus;
@@ -107,7 +108,7 @@ class PersistenceIntegrationTest {
 
         assertThat(taskRepository.findByProjectId(
                 project.getId(),
-                PageRequest.of(0, 10, Sort.by("createdAt").descending())
+                PageRequest.of(0, 10, Sort.by(Task_.CREATED_AT).descending())
         ).getTotalElements()).isEqualTo(1);
 
         assertThat(commentRepository.findAllByTaskIdOrderByCreatedAtAsc(savedTask.getId()))
@@ -203,7 +204,7 @@ class PersistenceIntegrationTest {
 
         Page<Project> result = projectRepository.findAccessibleByUserId(
                 subject.getId(),
-                PageRequest.of(0, 10, Sort.by("updatedAt").descending())
+                PageRequest.of(0, 10, Sort.by(Project_.UPDATED_AT).descending())
         );
 
         assertThat(result.getTotalElements()).isEqualTo(2);
@@ -229,7 +230,7 @@ class PersistenceIntegrationTest {
 
         Page<Task> result = taskRepository.findByAssignedToId(
                 subject.getId(),
-                PageRequest.of(0, 10, Sort.by("dueDate").ascending())
+                PageRequest.of(0, 10, Sort.by(Task_.DUE_DATE).ascending())
         );
 
         assertThat(result.getTotalElements()).isEqualTo(1);

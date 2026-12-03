@@ -27,7 +27,8 @@ function Resolve-DatabasePassword {
     }
 
     # 2. Interactive, masked prompt.
-    $secure = Read-Host -Prompt "PostgreSQL password (user 'postgres', database 'taskflow')" -AsSecureString
+    $dbUser = if ($env:DB_USERNAME) { $env:DB_USERNAME } else { "postgres" }
+    $secure = Read-Host -Prompt "PostgreSQL password (user '$dbUser')" -AsSecureString
     $plain = Convert-SecureToPlain $secure
     if (-not $plain) {
         throw "No database password supplied. Aborting."
@@ -59,12 +60,37 @@ function Resolve-JwtSecret {
 function Set-TaskFlowEnvironment {
     param([string]$DatabasePassword)
 
-    $env:DB_URL        = "jdbc:postgresql://localhost:5432/taskflow"
-    $env:DB_USERNAME   = "postgres"
-    $env:DB_PASSWORD   = $DatabasePassword
-    $env:JWT_SECRET    = Resolve-JwtSecret
-    $env:FRONTEND_URL  = "http://localhost:5173"
-    $env:SERVER_PORT   = "8080"
+    if (-not $env:DB_URL) {
+        $env:DB_URL = "jdbc:postgresql://localhost:5432/taskflow"
+    }
+    if (-not $env:DB_USERNAME) {
+        $env:DB_USERNAME = "postgres"
+    }
+    $env:DB_PASSWORD = $DatabasePassword
+    if (-not $env:JWT_SECRET) {
+        $env:JWT_SECRET = Resolve-JwtSecret
+    }
+    if (-not $env:FRONTEND_URL) {
+        $env:FRONTEND_URL = "http://localhost:5173"
+    }
+    if (-not $env:SERVER_PORT) {
+        $env:SERVER_PORT = "8080"
+    }
+}
+
+function Get-DatabaseEndpoint {
+    if ($env:DB_URL -match 'jdbc:postgresql://([^:/]+)(?::(\d+))?') {
+        $hostName = $matches[1]
+        $port = if ($matches[2]) { [int]$matches[2] } else { 5432 }
+        return @{ Host = $hostName; Port = $port }
+    }
+    return @{ Host = "127.0.0.1"; Port = 5432 }
+}
+
+function Ensure-LogDirectory {
+    $logDir = Join-Path $script:ProjectRoot ".dev"
+    New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+    return $logDir
 }
 
 function Assert-NodeToolchain {
@@ -95,19 +121,19 @@ function Ensure-FrontendDependencies {
 }
 
 function Assert-PostgreSqlReachable {
-    param([int]$Port = 5432)
+    param([string]$HostName = "127.0.0.1", [int]$Port = 5432)
 
     $client = New-Object System.Net.Sockets.TcpClient
     try {
-        $connectTask = $client.ConnectAsync("127.0.0.1", $Port)
+        $connectTask = $client.ConnectAsync($HostName, $Port)
         if (-not $connectTask.Wait(2000) -or -not $client.Connected) {
-            throw "PostgreSQL is not reachable on localhost:$Port. Start the PostgreSQL Windows service (services.msc -> postgresql) and try again."
+            throw "PostgreSQL is not reachable on ${HostName}:$Port. Start the PostgreSQL Windows service (services.msc -> postgresql) and try again."
         }
     }
     finally {
         $client.Dispose()
     }
-    Write-Host "PostgreSQL is reachable on localhost:$Port."
+    Write-Host "PostgreSQL is reachable on ${HostName}:$Port."
 }
 
 function Assert-PortFree {

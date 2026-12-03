@@ -8,5 +8,6 @@ Ensure-FrontendDependencies
 Assert-PortFree -Port 5173 -Purpose "the web app"
 
 $projectRoot = Split-Path $PSScriptRoot -Parent
+$logFile = Join-Path (Ensure-LogDirectory) "frontend.out.log"
 Set-Location (Join-Path $projectRoot "frontend")
-npm run dev 2>&1 | Tee-Object -FilePath (Join-Path $projectRoot ".dev\frontend.out.log") -Append
+npm run dev 2>&1 | Tee-Object -FilePath $logFile -Append
