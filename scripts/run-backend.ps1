@@ -9,10 +9,12 @@ $ErrorActionPreference = "Stop"
 $dbPassword = Resolve-DatabasePassword
 Set-TaskFlowEnvironment -DatabasePassword $dbPassword
 
-Assert-PostgreSqlReachable -Port 5432
+$db = Get-DatabaseEndpoint
+Assert-PostgreSqlReachable -HostName $db.Host -Port $db.Port
 Assert-PortFree -Port 8080 -Purpose "the API"
 
-Write-Host "Starting TaskFlow API on http://localhost:8080 (database: localhost:5432/taskflow)..."
+Write-Host "Starting TaskFlow API on http://localhost:8080 (database: $env:DB_URL)..."
 $projectRoot = Split-Path $PSScriptRoot -Parent
+$logFile = Join-Path (Ensure-LogDirectory) "backend.out.log"
 Set-Location (Join-Path $projectRoot "backend")
-& .\mvnw.cmd spring-boot:run 2>&1 | Tee-Object -FilePath (Join-Path $projectRoot ".dev\backend.out.log") -Append
+& .\mvnw.cmd spring-boot:run 2>&1 | Tee-Object -FilePath $logFile -Append

@@ -25,11 +25,11 @@ spring:
     properties:
       hibernate:
         jdbc:
-          time_zone: UTC
-          batch_size: 25
-        order_inserts: true
-        order_updates: true
-        default_batch_fetch_size: 32
+          "[time_zone]": UTC
+          "[batch_size]": 25
+        "[order_inserts]": true
+        "[order_updates]": true
+        "[default_batch_fetch_size]": 32
   flyway:
     enabled: true
     clean-disabled: true
@@ -39,6 +39,12 @@ spring:
     time-zone: UTC
   lifecycle:
     timeout-per-shutdown-phase: 20s
+  web:
+    error:
+      include-message: never
+      include-stacktrace: never
+      include-exception: false
+      include-binding-errors: never
 
 server:
   port: ${PORT:${SERVER_PORT:8080}}
@@ -46,11 +52,6 @@ server:
   compression:
     enabled: true
     mime-types: application/json,application/javascript,text/css,text/html
-  error:
-    include-message: never
-    include-stacktrace: never
-    include-exception: false
-    include-binding-errors: never
 
 app:
   frontend-url: ${FRONTEND_URL:http://localhost:5173}

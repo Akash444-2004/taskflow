@@ -699,7 +699,7 @@ export default function ProjectDetailPage() {
                 }}
                 onDrop={(event) => {
                   event.preventDefault();
-                  const draggedId = event.dataTransfer.getData("text/plain") || dragTaskId;
+                  const draggedId = event.dataTransfer.getData("text/plain") || String(dragTaskId);
                   const draggedTask = tasks.find((task) => String(task.id) === draggedId);
                   setDragTaskId(null);
                   setDragOverStatus(null);
@@ -763,7 +763,9 @@ export default function ProjectDetailPage() {
                   <th className="px-4 py-3 font-semibold">Priority</th>
                   <th className="px-4 py-3 font-semibold">Assignee</th>
                   <th className="px-4 py-3 font-semibold">Due</th>
-                  <th className="px-4 py-3" />
+                  <th scope="col" className="px-4 py-3">
+                    <span className="sr-only">Actions</span>
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-line">

@@ -19,6 +19,7 @@ import com.taskflow.dto.task.TaskResponse;
 import com.taskflow.dto.user.UserSummary;
 import com.taskflow.entity.Project;
 import com.taskflow.entity.Task;
+import com.taskflow.entity.Task_;
 import com.taskflow.entity.User;
 import com.taskflow.enums.TaskPriority;
 import com.taskflow.enums.TaskStatus;
@@ -285,7 +286,7 @@ public class TaskService {
                 .toList());
 
         if (!sanitizedSort.isSorted()) {
-            sanitizedSort = Sort.by(Sort.Direction.DESC, "updatedAt");
+            sanitizedSort = Sort.by(Sort.Direction.DESC, Task_.UPDATED_AT);
         }
 
         return PageRequest.of(pageable.getPageNumber(), pageable.getPageSize(), sanitizedSort);

@@ -23,6 +23,7 @@ import com.taskflow.dto.project.ProjectResponse;
 import com.taskflow.dto.user.UserSummary;
 import com.taskflow.entity.Project;
 import com.taskflow.entity.ProjectMember;
+import com.taskflow.entity.Project_;
 import com.taskflow.entity.User;
 import com.taskflow.enums.ProjectRole;
 import com.taskflow.enums.ProjectStatus;
@@ -315,7 +316,7 @@ public class ProjectService {
                 .toList());
 
         if (!sanitizedSort.isSorted()) {
-            sanitizedSort = Sort.by(Sort.Direction.DESC, "updatedAt");
+            sanitizedSort = Sort.by(Sort.Direction.DESC, Project_.UPDATED_AT);
         }
 
         return PageRequest.of(pageable.getPageNumber(), pageable.getPageSize(), sanitizedSort);
