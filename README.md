@@ -19,6 +19,22 @@ TaskFlow is a project and task manager for small teams. You create a project, ad
 
 The backend is Spring Boot 4 on Java 21 with PostgreSQL and Flyway. The frontend is React 19 with Vite, React Router and Tailwind. Tests are JUnit 5 and Vitest.
 
+## Project structure
+
+```text
+taskflow/
+├── backend/                 Spring Boot API
+│   ├── src/main/java/       controllers, services, entities and repositories
+│   ├── src/main/resources/  application.yml and Flyway migrations
+│   └── src/test/java/       integration tests
+├── frontend/                React app
+│   └── src/                 pages, components, hooks and services
+├── scripts/                 PowerShell scripts used by the npm commands
+├── .github/workflows/       backend and frontend CI
+├── .vscode/tasks.json       VS Code run tasks
+└── package.json             root scripts
+```
+
 ## Getting started
 
 You'll need Java 21, Node 22 or newer, PostgreSQL 15 or newer, and Git. Maven isn't needed because the wrapper is included.
