@@ -10,6 +10,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.taskflow.dto.dashboard.DashboardResponse;
+import com.taskflow.entity.Project_;
 import com.taskflow.enums.TaskStatus;
 import com.taskflow.repository.ProjectMemberRepository;
 import com.taskflow.repository.TaskRepository;
@@ -71,7 +72,7 @@ public class DashboardService {
                         PageRequest.of(
                                 0,
                                 RECENT_PROJECT_LIMIT,
-                                Sort.by(Sort.Direction.DESC, "updatedAt")
+                                Sort.by(Sort.Direction.DESC, Project_.UPDATED_AT)
                         )
                 ).content()
         );

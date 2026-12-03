@@ -15,6 +15,7 @@ import com.taskflow.dto.admin.AdminStatsResponse;
 import com.taskflow.dto.common.PageResponse;
 import com.taskflow.dto.user.UserResponse;
 import com.taskflow.entity.User;
+import com.taskflow.entity.User_;
 import com.taskflow.enums.TaskStatus;
 import com.taskflow.exception.BadRequestException;
 import com.taskflow.exception.NotFoundException;
@@ -99,7 +100,7 @@ public class AdminService {
                 .toList());
 
         if (!sanitizedSort.isSorted()) {
-            sanitizedSort = Sort.by(Sort.Direction.DESC, "createdAt");
+            sanitizedSort = Sort.by(Sort.Direction.DESC, User_.CREATED_AT);
         }
 
         return PageRequest.of(pageable.getPageNumber(), pageable.getPageSize(), sanitizedSort);

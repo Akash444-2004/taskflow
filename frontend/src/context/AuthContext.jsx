@@ -4,7 +4,6 @@ import {
   useContext,
   useEffect,
   useMemo,
-  useRef,
   useState
 } from "react";
 
@@ -21,18 +20,14 @@ const AuthContext = createContext(null);
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [status, setStatus] = useState("loading");
-  const accessTokenRef = useRef(null);
-  const mountedRef = useRef(true);
 
   const applySession = useCallback((session) => {
-    accessTokenRef.current = session.accessToken;
     setAccessToken(session.accessToken);
     setUser(session.user);
     setStatus("authenticated");
   }, []);
 
   const clearSession = useCallback(() => {
-    accessTokenRef.current = null;
     setAccessToken(null);
     setUser(null);
     setStatus("guest");
@@ -46,12 +41,10 @@ export function AuthProvider({ children }) {
   }, [applySession]);
 
   useEffect(() => {
-    mountedRef.current = true;
     setRefreshHandler(refresh);
     setUnauthorizedHandler(clearSession);
 
     return () => {
-      mountedRef.current = false;
       setRefreshHandler(null);
       setUnauthorizedHandler(null);
     };
@@ -118,7 +111,6 @@ export function AuthProvider({ children }) {
       status,
       isAuthenticated: status === "authenticated",
       isAdmin: user?.role === "ADMIN",
-      accessToken: accessTokenRef.current,
       login,
       register,
       logout,

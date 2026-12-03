@@ -92,7 +92,7 @@ export async function csrfConfig(config = {}) {
   return {
     ...config,
     headers: {
-      ...(config.headers || {}),
+      ...config.headers,
       "X-XSRF-TOKEN": token
     }
   };

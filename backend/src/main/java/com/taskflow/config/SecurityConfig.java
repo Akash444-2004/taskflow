@@ -8,7 +8,6 @@ import java.util.List;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.SecretKeySpec;
 
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -49,7 +48,7 @@ import com.taskflow.security.SpaCsrfTokenRequestHandler;
 @Configuration
 @EnableWebSecurity
 @EnableMethodSecurity
-@EnableConfigurationProperties({ JwtProperties.class, CookieProperties.class })
+@EnableConfigurationProperties({ AppProperties.class, JwtProperties.class, CookieProperties.class })
 public class SecurityConfig {
 
     private static final int BCRYPT_STRENGTH = 12;
@@ -118,10 +117,8 @@ public class SecurityConfig {
     }
 
     @Bean
-    public CorsConfigurationSource corsConfigurationSource(
-            @Value("${app.frontend-url}") String frontendUrl
-    ) {
-        List<String> allowedOrigins = Arrays.stream(frontendUrl.split(","))
+    public CorsConfigurationSource corsConfigurationSource(AppProperties appProperties) {
+        List<String> allowedOrigins = Arrays.stream(appProperties.frontendUrl().split(","))
                 .map(String::trim)
                 .filter(StringUtils::hasText)
                 .toList();

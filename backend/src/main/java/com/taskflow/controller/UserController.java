@@ -21,7 +21,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 
 @RestController
-@RequestMapping("/api/users")
+@RequestMapping("/api/users/me")
 public class UserController {
 
     private final UserService userService;
@@ -35,12 +35,12 @@ public class UserController {
         this.refreshTokenCookieService = refreshTokenCookieService;
     }
 
-    @GetMapping("/me")
+    @GetMapping
     public UserResponse me(@AuthenticationPrincipal TaskFlowUserPrincipal principal) {
         return userService.getById(principal.id());
     }
 
-    @PutMapping("/me")
+    @PutMapping
     public UserResponse updateMe(
             @AuthenticationPrincipal TaskFlowUserPrincipal principal,
             @Valid @RequestBody UpdateProfileRequest request
@@ -48,7 +48,7 @@ public class UserController {
         return userService.updateProfile(principal.id(), request);
     }
 
-    @PostMapping("/me/password")
+    @PostMapping("/password")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void changePassword(
             @AuthenticationPrincipal TaskFlowUserPrincipal principal,
