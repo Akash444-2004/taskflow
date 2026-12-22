@@ -26,6 +26,8 @@ import com.taskflow.dto.project.ProjectResponse;
 import com.taskflow.dto.task.TaskRequest;
 import com.taskflow.dto.task.TaskResponse;
 import com.taskflow.dto.user.UserSummary;
+import com.taskflow.entity.Project;
+import com.taskflow.entity.Task;
 import com.taskflow.enums.ProjectStatus;
 import com.taskflow.enums.TaskPriority;
 import com.taskflow.enums.TaskStatus;
@@ -112,7 +114,7 @@ public class TaskFlowToolCatalog {
                                     userId,
                                     status,
                                     search,
-                                    PageRequest.of(0, limit, Sort.by(Sort.Direction.DESC, "updatedAt"))
+                                    PageRequest.of(0, limit, Sort.by(Sort.Direction.DESC, Project::getUpdatedAt))
                             );
                             Map<String, Object> result = new LinkedHashMap<>();
                             result.put("total", page.totalElements());
@@ -181,14 +183,14 @@ public class TaskFlowToolCatalog {
                                         priority,
                                         assignedToId,
                                         search,
-                                        PageRequest.of(0, limit, Sort.by(Sort.Direction.ASC, "createdAt"))
+                                        PageRequest.of(0, limit, Sort.by(Sort.Direction.ASC, Task::getCreatedAt))
                                 ).content();
                             } else if (assignedToMe) {
                                 Predicate<TaskResponse> filter = localFilter(priority, assignedToId, search);
                                 tasks = taskService.assignedToMe(
                                                 userId,
                                                 status,
-                                                PageRequest.of(0, 100, Sort.by(Sort.Direction.ASC, "dueDate"))
+                                                PageRequest.of(0, 100, Sort.by(Sort.Direction.ASC, Task::getDueDate))
                                         ).content().stream()
                                         .filter(filter)
                                         .limit(limit)
@@ -214,7 +216,7 @@ public class TaskFlowToolCatalog {
                             PageResponse<TaskResponse> page = taskService.assignedToMe(
                                     userId,
                                     status,
-                                    PageRequest.of(0, limit, Sort.by(Sort.Direction.ASC, "dueDate"))
+                                    PageRequest.of(0, limit, Sort.by(Sort.Direction.ASC, Task::getDueDate))
                             );
                             Map<String, Object> result = taskList(page.content());
                             result.put("total", page.totalElements());
@@ -241,7 +243,7 @@ public class TaskFlowToolCatalog {
                                             null,
                                             null,
                                             null,
-                                            PageRequest.of(0, 200, Sort.by(Sort.Direction.ASC, "dueDate"))
+                                            PageRequest.of(0, 200, Sort.by(Sort.Direction.ASC, Task::getDueDate))
                                     ).content()
                                     : listAcrossProjects(userId, null, null, null, null, 200);
                             LocalDate today = LocalDate.now();
@@ -706,7 +708,7 @@ public class TaskFlowToolCatalog {
                 null,
                 null,
                 null,
-                PageRequest.of(0, 200, Sort.by(Sort.Direction.ASC, "createdAt"))
+                PageRequest.of(0, 200, Sort.by(Sort.Direction.ASC, Task::getCreatedAt))
         );
 
         LocalDate today = LocalDate.now();
@@ -882,7 +884,7 @@ public class TaskFlowToolCatalog {
                 userId,
                 null,
                 null,
-                PageRequest.of(0, MAX_PROJECTS_SCANNED, Sort.by(Sort.Direction.DESC, "updatedAt"))
+                PageRequest.of(0, MAX_PROJECTS_SCANNED, Sort.by(Sort.Direction.DESC, Project::getUpdatedAt))
         ).content();
 
         List<TaskResponse> collected = new ArrayList<>();
@@ -897,7 +899,7 @@ public class TaskFlowToolCatalog {
                     priority,
                     assignedToId,
                     search,
-                    PageRequest.of(0, 100, Sort.by(Sort.Direction.ASC, "createdAt"))
+                    PageRequest.of(0, 100, Sort.by(Sort.Direction.ASC, Task::getCreatedAt))
             );
             for (TaskResponse task : page.content()) {
                 collected.add(task);
