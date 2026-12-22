@@ -12,8 +12,11 @@ import tools.jackson.databind.ObjectMapper;
 
 /**
  * Wires the configurable model provider used by the Copilot agent.
- * {@code AI_PROVIDER=mock} selects the offline rule-based demo; the default
- * {@code openai} provider speaks the OpenAI chat-completions protocol and can
+ * {@code AI_PROVIDER=mock} selects the offline rule-based demo; {@code auto}
+ * (the default) uses the OpenAI-compatible provider when {@code AI_API_KEY}
+ * is set and falls back to the demo otherwise. {@code AI_PROVIDER=openai}
+ * always uses the configured provider and reports missing configuration with
+ * HTTP 503. The provider speaks the OpenAI chat-completions protocol and can
  * point at any compatible endpoint through {@code AI_BASE_URL}.
  */
 @Configuration

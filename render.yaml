@@ -39,10 +39,11 @@ services:
       - key: FRONTEND_URL
         sync: false
       # TaskFlow Copilot model provider. The MCP server at /mcp works without
-      # these; without AI_API_KEY the Copilot chat endpoint returns 503.
-      # Set AI_PROVIDER=mock for the offline rule-based demo instead.
+      # these. auto uses the OpenAI-compatible provider when AI_API_KEY is set
+      # and otherwise falls back to the offline rule-based demo; set
+      # AI_PROVIDER=openai to require a key, or mock to force the demo.
       - key: AI_PROVIDER
-        value: openai
+        value: auto
       - key: AI_API_KEY
         sync: false
       - key: AI_BASE_URL

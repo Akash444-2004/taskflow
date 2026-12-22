@@ -169,6 +169,13 @@ class OpenAiLlmClientTest {
                 .isTrue();
         assertThat(new AiProperties("openai", "", "https://example.test/v1", "m", 4).isConfigured())
                 .isFalse();
+        AiProperties autoWithoutKey = new AiProperties("auto", "", "https://example.test/v1", "m", 4);
+        assertThat(autoWithoutKey.isAuto()).isTrue();
+        assertThat(autoWithoutKey.isMock()).isTrue();
+        assertThat(autoWithoutKey.isConfigured()).isTrue();
+        AiProperties autoWithKey = new AiProperties("auto", "sk-test", "https://example.test/v1", "m", 4);
+        assertThat(autoWithKey.isMock()).isFalse();
+        assertThat(autoWithKey.isConfigured()).isTrue();
         assertThatThrownBy(() -> new AiProperties("anthropic", "k", "https://example.test/v1", "m", 4))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new AiProperties("openai", "k", "https://example.test/v1", "m", 0))

@@ -5,6 +5,10 @@
       "destination": "https://taskflow-api-ycpp.onrender.com/api/:path*"
     },
     {
+      "source": "/mcp",
+      "destination": "https://taskflow-api-ycpp.onrender.com/mcp"
+    },
+    {
       "source": "/(.*)",
       "destination": "/index.html"
     }

@@ -86,7 +86,9 @@ Once it's running:
 | MCP server | http://localhost:8080/mcp |
 | Copilot chat API | http://localhost:8080/api/assistant/chat |
 
-To try the Copilot without an API key, start the backend in offline demo mode by setting `AI_PROVIDER=mock` in your shell (or in `backend/.env`) before running `npm run backend` or `npm run fullstack`. The rule-based demo handles questions like "What's overdue?", task creation and status updates, and goes through the exact same MCP tools and approval flow as a real model.
+In the deployed demo, the API and MCP endpoint are at **https://taskflow-api-ycpp.onrender.com** (`/mcp`) and **https://taskflow-delta-henna.vercel.app/mcp** (proxied by Vercel). Render's free instance may take up to a minute to wake from sleep on the first request.
+
+The Copilot works with no API key by default: when `AI_API_KEY` is empty, `AI_PROVIDER=auto` falls back to the offline rule-based demo (`AI_PROVIDER=mock` forces it). That demo handles questions like "What's overdue?", task creation and status updates, and goes through the exact same MCP tools and approval flow as a real model. Set `AI_API_KEY` to use a real OpenAI-compatible model.
 
 ## MCP server and Copilot
 
@@ -152,13 +154,13 @@ The agent talks to any OpenAI-compatible `/chat/completions` endpoint. Set these
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `AI_PROVIDER` | `openai` | `openai` for a real model, or `mock` for the offline rule-based demo |
-| `AI_API_KEY` | _(empty)_ | API key for the provider; when empty, Copilot chat returns `503 AI_NOT_CONFIGURED` |
+| `AI_PROVIDER` | `auto` | `auto` uses the OpenAI-compatible provider when `AI_API_KEY` is set and falls back to the offline rule-based demo otherwise; `openai` requires a key (503 `AI_NOT_CONFIGURED` if missing); `mock` always runs the demo |
+| `AI_API_KEY` | _(empty)_ | API key for the provider; when empty with `AI_PROVIDER=auto` or `mock`, Copilot uses the offline rule-based demo |
 | `AI_BASE_URL` | `https://api.openai.com/v1` | OpenAI-compatible base URL (OpenAI, Groq, OpenRouter, Ollama, vLLM, ...) |
 | `AI_MODEL` | `gpt-4o-mini` | Model name sent to the provider |
 | `AI_MAX_STEPS` | `8` | Maximum tool-loop steps per chat turn (1–20) |
 
-The MCP endpoint and all normal TaskFlow features work even when no AI provider is configured. The backend tests run with `AI_PROVIDER=mock`, so they need no key or network access.
+The MCP endpoint and all normal TaskFlow features work with or without an AI provider. The backend tests run with `AI_PROVIDER=mock`, so they need no key or network access.
 
 ## Tests
 
@@ -189,4 +191,4 @@ The scripts set good defaults, so you usually won't need a `.env` file. If you w
 - **Password authentication failed** — the scripts assume the `postgres` user. Set `DB_USERNAME` and `DB_URL` if you use a different account.
 - **Backend tests can't connect** — create `taskflow_test` and set `TEST_DB_PASSWORD`.
 - **Sessions acting up** — delete `.dev/jwt.secret` and restart the backend.
-- **Copilot says AI is not configured** — set `AI_API_KEY` (and optionally `AI_BASE_URL`/`AI_MODEL`) for your provider, or use `AI_PROVIDER=mock` for the offline demo. The MCP endpoint does not need an AI key.
+- **Copilot says AI is not configured** — this only happens when `AI_PROVIDER=openai` is set without `AI_API_KEY`. Set the key, switch to `AI_PROVIDER=auto`/`mock`, or leave the provider unset to use the offline demo. The MCP endpoint does not need an AI key.
