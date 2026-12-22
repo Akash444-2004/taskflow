@@ -69,7 +69,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
 
         if (!properties.enabled()
                 || HttpMethod.OPTIONS.matches(request.getMethod())
-                || !path.startsWith("/api/")) {
+                || (!path.startsWith("/api/") && !"/mcp".equals(path))) {
             filterChain.doFilter(request, response);
             return;
         }

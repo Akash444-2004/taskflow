@@ -38,3 +38,16 @@ services:
       # The public Vercel origin (used for CORS and the refresh cookie policy).
       - key: FRONTEND_URL
         sync: false
+      # TaskFlow Copilot model provider. The MCP server at /mcp works without
+      # these; without AI_API_KEY the Copilot chat endpoint returns 503.
+      # Set AI_PROVIDER=mock for the offline rule-based demo instead.
+      - key: AI_PROVIDER
+        value: openai
+      - key: AI_API_KEY
+        sync: false
+      - key: AI_BASE_URL
+        value: https://api.openai.com/v1
+      - key: AI_MODEL
+        value: gpt-4o-mini
+      - key: AI_MAX_STEPS
+        value: "8"

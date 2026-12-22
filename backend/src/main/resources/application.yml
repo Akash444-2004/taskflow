@@ -71,3 +71,12 @@ app:
     secure: ${COOKIE_SECURE:false}
     refresh-name: ${REFRESH_COOKIE_NAME:taskflow_refresh}
     refresh-path: ${REFRESH_COOKIE_PATH:/api/auth}
+  ai:
+    # OpenAI-compatible provider by default. Set AI_PROVIDER=mock for the
+    # offline rule-based demo; set AI_BASE_URL to use Groq, OpenRouter, Ollama,
+    # vLLM or any other chat-completions endpoint.
+    provider: ${AI_PROVIDER:openai}
+    api-key: ${AI_API_KEY:}
+    base-url: ${AI_BASE_URL:https://api.openai.com/v1}
+    model: ${AI_MODEL:gpt-4o-mini}
+    max-steps: ${AI_MAX_STEPS:8}
