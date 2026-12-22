@@ -7,6 +7,7 @@ import { FullPageLoader } from "./components/ui/Spinner";
 import NotFoundPage from "./pages/NotFoundPage";
 
 const AdminPage = lazy(() => import("./pages/AdminPage"));
+const AssistantPage = lazy(() => import("./pages/AssistantPage"));
 const DashboardPage = lazy(() => import("./pages/DashboardPage"));
 const LoginPage = lazy(() => import("./pages/auth/LoginPage"));
 const RegisterPage = lazy(() => import("./pages/auth/RegisterPage"));
@@ -31,6 +32,7 @@ export default function App() {
             <Route path="/projects" element={<ProjectsPage />} />
             <Route path="/projects/:projectId" element={<ProjectDetailPage />} />
             <Route path="/tasks" element={<MyTasksPage />} />
+            <Route path="/assistant" element={<AssistantPage />} />
             <Route path="/profile" element={<ProfilePage />} />
             <Route
               path="/admin"

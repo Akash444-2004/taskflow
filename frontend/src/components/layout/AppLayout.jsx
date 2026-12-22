@@ -9,6 +9,7 @@ import {
   Moon,
   Search,
   ShieldCheck,
+  Sparkles,
   Sun,
   UserRound,
   X
@@ -25,6 +26,7 @@ const NAV_ITEMS = [
   { to: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
   { to: "/projects", label: "Projects", icon: FolderKanban },
   { to: "/tasks", label: "My tasks", icon: ListTodo },
+  { to: "/assistant", label: "Copilot", icon: Sparkles },
   { to: "/profile", label: "Profile", icon: UserRound }
 ];
 

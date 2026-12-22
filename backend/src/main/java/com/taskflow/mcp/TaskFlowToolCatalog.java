@@ -1,0 +1,608 @@
+package com.taskflow.mcp;
+
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.function.Predicate;
+
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
+import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
+
+import com.taskflow.dto.common.PageResponse;
+import com.taskflow.dto.dashboard.DashboardResponse;
+import com.taskflow.dto.project.ProjectMemberResponse;
+import com.taskflow.dto.project.ProjectResponse;
+import com.taskflow.dto.task.TaskRequest;
+import com.taskflow.dto.task.TaskResponse;
+import com.taskflow.dto.user.UserSummary;
+import com.taskflow.enums.ProjectStatus;
+import com.taskflow.enums.TaskPriority;
+import com.taskflow.enums.TaskStatus;
+import com.taskflow.service.DashboardService;
+import com.taskflow.service.ProjectService;
+import com.taskflow.service.TaskService;
+import com.taskflow.service.UserService;
+
+/**
+ * Defines the TaskFlow MCP tools. Every handler receives the signed-in user's
+ * id and delegates to the regular TaskFlow services, so membership rules,
+ * owner checks, validation and status transitions apply exactly as they do in
+ * the REST API. The agent never touches repositories or the database directly.
+ */
+@Component
+public class TaskFlowToolCatalog {
+
+    private static final List<String> TASK_STATUS_VALUES = List.of("TODO", "IN_PROGRESS", "COMPLETED");
+    private static final List<String> TASK_PRIORITY_VALUES = List.of("LOW", "MEDIUM", "HIGH");
+    private static final List<String> PROJECT_STATUS_VALUES =
+            List.of("PLANNING", "ACTIVE", "ON_HOLD", "COMPLETED");
+    private static final int DUE_SOON_DAYS = 7;
+    private static final int MAX_PROJECTS_SCANNED = 20;
+    private static final String DATE_DESCRIPTION = "ISO date (YYYY-MM-DD).";
+    private static final String ASSIGNMENT_NOTE =
+            "TaskFlow enforces one-step status transitions: TODO -> IN_PROGRESS, "
+                    + "IN_PROGRESS -> TODO or COMPLETED, COMPLETED -> IN_PROGRESS.";
+
+    private final TaskService taskService;
+    private final ProjectService projectService;
+    private final DashboardService dashboardService;
+    private final UserService userService;
+    private final List<McpTool> tools;
+
+    public TaskFlowToolCatalog(
+            TaskService taskService,
+            ProjectService projectService,
+            DashboardService dashboardService,
+            UserService userService
+    ) {
+        this.taskService = taskService;
+        this.projectService = projectService;
+        this.dashboardService = dashboardService;
+        this.userService = userService;
+        this.tools = buildTools();
+    }
+
+    public List<McpTool> tools() {
+        return tools;
+    }
+
+    private List<McpTool> buildTools() {
+        return List.of(
+                read(
+                        "taskflow_whoami",
+                        "Who am I",
+                        "Return the signed-in TaskFlow user. Use it to resolve 'me' and 'my tasks'.",
+                        ToolSchemas.object(ToolSchemas.props(), List.of()),
+                        (userId, args) -> userService.getById(userId)
+                ),
+                read(
+                        "taskflow_list_projects",
+                        "List projects",
+                        "List projects the signed-in user belongs to, most recently updated first. "
+                                + "Use this to find a project id before listing tasks or creating a task.",
+                        ToolSchemas.object(ToolSchemas.props(
+                                "status", ToolSchemas.enumString("Filter by project status.", PROJECT_STATUS_VALUES),
+                                "search", ToolSchemas.string("Match project name or description.", null, 100),
+                                "limit", ToolSchemas.integer("Maximum projects (default 20).", 1, 50)
+                        ), List.of()),
+                        (userId, args) -> {
+                            ProjectStatus status = args.optionalEnum("status", ProjectStatus.class);
+                            String search = args.optionalString("search");
+                            int limit = args.optionalInt("limit", 1, 50, 20);
+                            PageResponse<ProjectResponse> page = projectService.list(
+                                    userId,
+                                    status,
+                                    search,
+                                    PageRequest.of(0, limit, Sort.by(Sort.Direction.DESC, "updatedAt"))
+                            );
+                            Map<String, Object> result = new LinkedHashMap<>();
+                            result.put("total", page.totalElements());
+                            result.put("projects", page.content());
+                            return result;
+                        }
+                ),
+                read(
+                        "taskflow_get_project",
+                        "Get project",
+                        "Get one project by id, including its status, owner and task counts.",
+                        ToolSchemas.object(ToolSchemas.props(
+                                "projectId", ToolSchemas.integer("TaskFlow project id.", 1, Long.MAX_VALUE)
+                        ), List.of("projectId")),
+                        (userId, args) -> projectService.get(args.requiredLong("projectId"), userId)
+                ),
+                read(
+                        "taskflow_project_summary",
+                        "Summarize project",
+                        "Get a project with its members, task counts, overdue tasks and tasks due in the "
+                                + "next 7 days. Use this for 'summarize project X' and status questions.",
+                        ToolSchemas.object(ToolSchemas.props(
+                                "projectId", ToolSchemas.integer("TaskFlow project id.", 1, Long.MAX_VALUE)
+                        ), List.of("projectId")),
+                        (userId, args) -> projectSummary(userId, args.requiredLong("projectId"))
+                ),
+                read(
+                        "taskflow_list_members",
+                        "List project members",
+                        "List the members of a project with their user ids. Use the ids to assign a task.",
+                        ToolSchemas.object(ToolSchemas.props(
+                                "projectId", ToolSchemas.integer("TaskFlow project id.", 1, Long.MAX_VALUE)
+                        ), List.of("projectId")),
+                        (userId, args) -> projectService.listMembers(args.requiredLong("projectId"), userId)
+                ),
+                read(
+                        "taskflow_list_tasks",
+                        "List tasks",
+                        "List tasks with optional filters. Pass projectId to scope to one project; without it "
+                                + "the tool searches every project the user belongs to. " + ASSIGNMENT_NOTE,
+                        ToolSchemas.object(ToolSchemas.props(
+                                "projectId", ToolSchemas.integer("Scope to one project.", 1, Long.MAX_VALUE),
+                                "status", ToolSchemas.enumString("Filter by task status.", TASK_STATUS_VALUES),
+                                "priority", ToolSchemas.enumString("Filter by priority.", TASK_PRIORITY_VALUES),
+                                "assignedToId", ToolSchemas.integer("Filter by assignee user id.", 1, Long.MAX_VALUE),
+                                "assignedToMe", ToolSchemas.bool("Only tasks assigned to the signed-in user."),
+                                "search", ToolSchemas.string("Match title, project or description.", null, 160),
+                                "limit", ToolSchemas.integer("Maximum tasks (default 100).", 1, 200)
+                        ), List.of()),
+                        (userId, args) -> {
+                            Long projectId = args.optionalLong("projectId", 1, Long.MAX_VALUE);
+                            TaskStatus status = args.optionalEnum("status", TaskStatus.class);
+                            TaskPriority priority = args.optionalEnum("priority", TaskPriority.class);
+                            Long assignedToId = args.optionalLong("assignedToId", 1, Long.MAX_VALUE);
+                            boolean assignedToMe = args.optionalBoolean("assignedToMe", false);
+                            String search = args.optionalString("search");
+                            int limit = args.optionalInt("limit", 1, 200, 100);
+
+                            List<TaskResponse> tasks;
+                            if (projectId != null) {
+                                tasks = taskService.list(
+                                        projectId,
+                                        userId,
+                                        status,
+                                        priority,
+                                        assignedToId,
+                                        search,
+                                        PageRequest.of(0, limit, Sort.by(Sort.Direction.ASC, "createdAt"))
+                                ).content();
+                            } else if (assignedToMe) {
+                                Predicate<TaskResponse> filter = localFilter(priority, assignedToId, search);
+                                tasks = taskService.assignedToMe(
+                                                userId,
+                                                status,
+                                                PageRequest.of(0, 100, Sort.by(Sort.Direction.ASC, "dueDate"))
+                                        ).content().stream()
+                                        .filter(filter)
+                                        .limit(limit)
+                                        .toList();
+                            } else {
+                                tasks = listAcrossProjects(userId, status, priority, assignedToId, search, limit);
+                            }
+                            return taskList(tasks);
+                        }
+                ),
+                read(
+                        "taskflow_my_tasks",
+                        "My tasks",
+                        "List tasks assigned to the signed-in user, soonest due date first. Use this for "
+                                + "'what should I work on' and 'my tasks' questions.",
+                        ToolSchemas.object(ToolSchemas.props(
+                                "status", ToolSchemas.enumString("Filter by task status.", TASK_STATUS_VALUES),
+                                "limit", ToolSchemas.integer("Maximum tasks (default 50).", 1, 100)
+                        ), List.of()),
+                        (userId, args) -> {
+                            TaskStatus status = args.optionalEnum("status", TaskStatus.class);
+                            int limit = args.optionalInt("limit", 1, 100, 50);
+                            PageResponse<TaskResponse> page = taskService.assignedToMe(
+                                    userId,
+                                    status,
+                                    PageRequest.of(0, limit, Sort.by(Sort.Direction.ASC, "dueDate"))
+                            );
+                            Map<String, Object> result = taskList(page.content());
+                            result.put("total", page.totalElements());
+                            return result;
+                        }
+                ),
+                read(
+                        "taskflow_overdue_tasks",
+                        "Overdue tasks",
+                        "List open tasks whose due date is before today, oldest first. "
+                                + "Optionally scope to one project.",
+                        ToolSchemas.object(ToolSchemas.props(
+                                "projectId", ToolSchemas.integer("Scope to one project.", 1, Long.MAX_VALUE),
+                                "limit", ToolSchemas.integer("Maximum tasks (default 50).", 1, 100)
+                        ), List.of()),
+                        (userId, args) -> {
+                            Long projectId = args.optionalLong("projectId", 1, Long.MAX_VALUE);
+                            int limit = args.optionalInt("limit", 1, 100, 50);
+                            List<TaskResponse> candidates = projectId != null
+                                    ? taskService.list(
+                                            projectId,
+                                            userId,
+                                            null,
+                                            null,
+                                            null,
+                                            null,
+                                            PageRequest.of(0, 200, Sort.by(Sort.Direction.ASC, "dueDate"))
+                                    ).content()
+                                    : listAcrossProjects(userId, null, null, null, null, 200);
+                            LocalDate today = LocalDate.now();
+                            List<TaskResponse> overdue = candidates.stream()
+                                    .filter(task -> task.status() != TaskStatus.COMPLETED)
+                                    .filter(task -> task.dueDate() != null && task.dueDate().isBefore(today))
+                                    .sorted(Comparator.comparing(TaskResponse::dueDate))
+                                    .limit(limit)
+                                    .toList();
+                            return taskList(overdue);
+                        }
+                ),
+                read(
+                        "taskflow_dashboard",
+                        "Dashboard",
+                        "Get the user's dashboard: project and task counts, tasks by status, overdue and "
+                                + "due-soon counts, upcoming tasks and recent projects.",
+                        ToolSchemas.object(ToolSchemas.props(), List.of()),
+                        (userId, args) -> dashboardService.get(userId)
+                ),
+                read(
+                        "taskflow_get_task",
+                        "Get task",
+                        "Get one task by id with its description, assignee, dates and status.",
+                        ToolSchemas.object(ToolSchemas.props(
+                                "taskId", ToolSchemas.integer("TaskFlow task id.", 1, Long.MAX_VALUE)
+                        ), List.of("taskId")),
+                        (userId, args) -> taskService.get(args.requiredLong("taskId"), userId)
+                ),
+                new McpTool(
+                        "taskflow_create_task",
+                        "Create task",
+                        "Create a task in a project. Requires confirmation from the user. Resolve the "
+                                + "projectId first with taskflow_list_projects. " + DATE_DESCRIPTION,
+                        ToolSchemas.object(ToolSchemas.props(
+                                "projectId", ToolSchemas.integer("Project that will own the task.", 1, Long.MAX_VALUE),
+                                "title", ToolSchemas.string("Short task title.", 2, 160),
+                                "description", ToolSchemas.string("Optional details.", null, 5000),
+                                "priority", ToolSchemas.enumString("Defaults to MEDIUM.", TASK_PRIORITY_VALUES),
+                                "status", ToolSchemas.enumString("Defaults to TODO.", TASK_STATUS_VALUES),
+                                "startDate", ToolSchemas.string("Optional start date. " + DATE_DESCRIPTION),
+                                "dueDate", ToolSchemas.string("Optional due date. " + DATE_DESCRIPTION),
+                                "assignedToId", ToolSchemas.integer(
+                                        "Optional assignee user id from taskflow_list_members.", 1, Long.MAX_VALUE
+                                )
+                        ), List.of("projectId", "title")),
+                        false,
+                        false,
+                        TaskFlowToolCatalog::validateCreateTask,
+                        (userId, args) -> {
+                            Long projectId = args.requiredLong("projectId");
+                            TaskRequest request = new TaskRequest(
+                                    args.requiredString("title", 2, 160),
+                                    args.optionalString("description", 5000),
+                                    args.optionalLong("assignedToId", 1, Long.MAX_VALUE),
+                                    args.optionalEnum("priority", TaskPriority.class),
+                                    args.optionalEnum("status", TaskStatus.class),
+                                    args.optionalDate("startDate"),
+                                    args.optionalDate("dueDate")
+                            );
+                            TaskResponse task = taskService.create(projectId, userId, request);
+                            Map<String, Object> result = new LinkedHashMap<>();
+                            result.put("created", true);
+                            result.put("task", task);
+                            return result;
+                        }
+                ),
+                new McpTool(
+                        "taskflow_update_task",
+                        "Update task",
+                        "Change a task's status, priority, assignee, title, description or dates. Requires "
+                                + "confirmation from the user. Only send the fields that should change. "
+                                + ASSIGNMENT_NOTE,
+                        ToolSchemas.object(ToolSchemas.props(
+                                "taskId", ToolSchemas.integer("Task to update.", 1, Long.MAX_VALUE),
+                                "title", ToolSchemas.string("New title.", 2, 160),
+                                "description", ToolSchemas.string("New description.", null, 5000),
+                                "status", ToolSchemas.enumString("New status.", TASK_STATUS_VALUES),
+                                "priority", ToolSchemas.enumString("New priority.", TASK_PRIORITY_VALUES),
+                                "assignedToId", ToolSchemas.nullable(ToolSchemas.integer(
+                                        "New assignee user id, or null to unassign.", 1, Long.MAX_VALUE
+                                )),
+                                "startDate", ToolSchemas.nullable(
+                                        ToolSchemas.string("New start date, or null to clear. " + DATE_DESCRIPTION)
+                                ),
+                                "dueDate", ToolSchemas.nullable(
+                                        ToolSchemas.string("New due date, or null to clear. " + DATE_DESCRIPTION)
+                                )
+                        ), List.of("taskId")),
+                        false,
+                        true,
+                        TaskFlowToolCatalog::validateUpdateTask,
+                        (userId, args) -> updateTask(userId, args)
+                )
+        );
+    }
+
+    private McpTool read(
+            String name,
+            String title,
+            String description,
+            Map<String, Object> schema,
+            McpToolHandler handler
+    ) {
+        return new McpTool(name, title, description, schema, true, true, null, handler);
+    }
+
+    private static void validateCreateTask(ToolArgs args) {
+        args.requiredLong("projectId");
+        args.requiredString("title", 2, 160);
+        args.optionalString("description", 5000);
+        args.optionalEnum("priority", TaskPriority.class);
+        args.optionalEnum("status", TaskStatus.class);
+        args.optionalDate("startDate");
+        args.optionalDate("dueDate");
+        args.optionalLong("assignedToId", 1, Long.MAX_VALUE);
+    }
+
+    private static void validateUpdateTask(ToolArgs args) {
+        args.requiredLong("taskId");
+        boolean anyField = false;
+        if (args.has("title")) {
+            args.requiredString("title", 2, 160);
+            anyField = true;
+        }
+        if (args.has("description")) {
+            args.optionalString("description", 5000);
+            anyField = true;
+        }
+        if (args.has("priority")) {
+            args.optionalEnum("priority", TaskPriority.class);
+            anyField = true;
+        }
+        if (args.has("status")) {
+            args.optionalEnum("status", TaskStatus.class);
+            anyField = true;
+        }
+        if (args.has("assignedToId") || args.hasExplicitNull("assignedToId")) {
+            if (args.has("assignedToId")) {
+                args.requiredLong("assignedToId");
+            }
+            anyField = true;
+        }
+        if (args.has("startDate") || args.hasExplicitNull("startDate")) {
+            args.optionalDate("startDate");
+            anyField = true;
+        }
+        if (args.has("dueDate") || args.hasExplicitNull("dueDate")) {
+            args.optionalDate("dueDate");
+            anyField = true;
+        }
+        if (!anyField) {
+            throw new McpToolInputException("Provide at least one field to update.");
+        }
+    }
+
+    private Map<String, Object> projectSummary(Long userId, Long projectId) {
+        ProjectResponse project = projectService.get(projectId, userId);
+        List<ProjectMemberResponse> members = projectService.listMembers(projectId, userId);
+        PageResponse<TaskResponse> page = taskService.list(
+                projectId,
+                userId,
+                null,
+                null,
+                null,
+                null,
+                PageRequest.of(0, 200, Sort.by(Sort.Direction.ASC, "createdAt"))
+        );
+
+        LocalDate today = LocalDate.now();
+        LocalDate soon = today.plusDays(DUE_SOON_DAYS);
+        List<TaskResponse> tasks = page.content();
+        List<TaskResponse> open = tasks.stream()
+                .filter(task -> task.status() != TaskStatus.COMPLETED)
+                .toList();
+
+        List<TaskResponse> overdue = open.stream()
+                .filter(task -> task.dueDate() != null && task.dueDate().isBefore(today))
+                .sorted(Comparator.comparing(TaskResponse::dueDate))
+                .toList();
+        List<TaskResponse> dueSoon = open.stream()
+                .filter(task -> task.dueDate() != null
+                        && !task.dueDate().isBefore(today)
+                        && !task.dueDate().isAfter(soon))
+                .sorted(Comparator.comparing(TaskResponse::dueDate))
+                .toList();
+
+        Map<String, Object> counts = new LinkedHashMap<>();
+        counts.put("total", page.totalElements());
+        counts.put("todo", tasks.stream().filter(task -> task.status() == TaskStatus.TODO).count());
+        counts.put("inProgress", tasks.stream()
+                .filter(task -> task.status() == TaskStatus.IN_PROGRESS)
+                .count());
+        counts.put("completed", tasks.stream()
+                .filter(task -> task.status() == TaskStatus.COMPLETED)
+                .count());
+        counts.put("overdue", overdue.size());
+        counts.put("dueSoon", dueSoon.size());
+        counts.put("unassigned", open.stream().filter(task -> task.assignedTo() == null).count());
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("project", project);
+        result.put("members", members);
+        result.put("taskCounts", counts);
+        result.put("overdueTasks", overdue.stream().map(TaskFlowToolCatalog::compactTask).toList());
+        result.put("dueSoonTasks", dueSoon.stream().map(TaskFlowToolCatalog::compactTask).toList());
+        return result;
+    }
+
+    private Map<String, Object> updateTask(Long userId, ToolArgs args) {
+        Long taskId = args.requiredLong("taskId");
+
+        boolean anyField = false;
+        String title = null;
+        if (args.has("title")) {
+            title = args.requiredString("title", 2, 160);
+            anyField = true;
+        }
+        boolean descriptionProvided = args.has("description");
+        String description = descriptionProvided ? args.optionalString("description", 5000) : null;
+        anyField |= descriptionProvided;
+
+        TaskPriority priority = null;
+        if (args.has("priority")) {
+            priority = args.optionalEnum("priority", TaskPriority.class);
+            anyField = true;
+        }
+        TaskStatus status = null;
+        if (args.has("status")) {
+            status = args.optionalEnum("status", TaskStatus.class);
+            anyField = true;
+        }
+
+        boolean assignedProvided = false;
+        Long assignedToId = null;
+        if (args.has("assignedToId") || args.hasExplicitNull("assignedToId")) {
+            assignedProvided = true;
+            assignedToId = args.has("assignedToId")
+                    ? args.requiredLong("assignedToId")
+                    : null;
+            anyField = true;
+        }
+
+        boolean startProvided = false;
+        LocalDate startDate = null;
+        if (args.has("startDate") || args.hasExplicitNull("startDate")) {
+            startProvided = true;
+            startDate = args.optionalDate("startDate");
+            anyField = true;
+        }
+
+        boolean dueProvided = false;
+        LocalDate dueDate = null;
+        if (args.has("dueDate") || args.hasExplicitNull("dueDate")) {
+            dueProvided = true;
+            dueDate = args.optionalDate("dueDate");
+            anyField = true;
+        }
+
+        if (!anyField) {
+            throw new McpToolInputException("Provide at least one field to update.");
+        }
+
+        TaskResponse current = taskService.get(taskId, userId);
+        TaskRequest merged = new TaskRequest(
+                title != null ? title : current.title(),
+                descriptionProvided ? description : current.description(),
+                assignedProvided ? assignedToId
+                        : current.assignedTo() == null ? null : current.assignedTo().id(),
+                priority != null ? priority : current.priority(),
+                status != null ? status : current.status(),
+                startProvided ? startDate : current.startDate(),
+                dueProvided ? dueDate : current.dueDate()
+        );
+
+        TaskResponse updated = taskService.update(taskId, userId, merged);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("updated", true);
+        result.put("task", updated);
+        return result;
+    }
+
+    private List<TaskResponse> listAcrossProjects(
+            Long userId,
+            TaskStatus status,
+            TaskPriority priority,
+            Long assignedToId,
+            String search,
+            int limit
+    ) {
+        List<ProjectResponse> projects = projectService.list(
+                userId,
+                null,
+                null,
+                PageRequest.of(0, MAX_PROJECTS_SCANNED, Sort.by(Sort.Direction.DESC, "updatedAt"))
+        ).content();
+
+        List<TaskResponse> collected = new ArrayList<>();
+        for (ProjectResponse project : projects) {
+            if (collected.size() >= limit) {
+                break;
+            }
+            PageResponse<TaskResponse> page = taskService.list(
+                    project.id(),
+                    userId,
+                    status,
+                    priority,
+                    assignedToId,
+                    search,
+                    PageRequest.of(0, 100, Sort.by(Sort.Direction.ASC, "createdAt"))
+            );
+            for (TaskResponse task : page.content()) {
+                collected.add(task);
+                if (collected.size() >= limit) {
+                    break;
+                }
+            }
+        }
+        return collected;
+    }
+
+    private static Predicate<TaskResponse> localFilter(
+            TaskPriority priority,
+            Long assignedToId,
+            String search
+    ) {
+        String term = StringUtils.hasText(search) ? search.trim().toLowerCase(Locale.ROOT) : null;
+        return task -> {
+            if (priority != null && task.priority() != priority) {
+                return false;
+            }
+            if (assignedToId != null
+                    && (task.assignedTo() == null || !assignedToId.equals(task.assignedTo().id()))) {
+                return false;
+            }
+            if (term != null) {
+                String haystack = ((task.title() == null ? "" : task.title()) + " "
+                        + (task.projectName() == null ? "" : task.projectName()) + " "
+                        + (task.description() == null ? "" : task.description()))
+                        .toLowerCase(Locale.ROOT);
+                return haystack.contains(term);
+            }
+            return true;
+        };
+    }
+
+    private static Map<String, Object> taskList(List<TaskResponse> tasks) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("count", tasks.size());
+        result.put("tasks", tasks.stream().map(TaskFlowToolCatalog::compactTask).toList());
+        return result;
+    }
+
+    private static Map<String, Object> compactTask(TaskResponse task) {
+        Map<String, Object> map = new LinkedHashMap<>();
+        map.put("id", task.id());
+        map.put("title", task.title());
+        map.put("projectId", task.projectId());
+        map.put("projectName", task.projectName());
+        map.put("status", task.status());
+        map.put("priority", task.priority());
+        map.put("assignedTo", compactUser(task.assignedTo()));
+        map.put("dueDate", task.dueDate());
+        map.put("startDate", task.startDate());
+        return map;
+    }
+
+    private static Map<String, Object> compactUser(UserSummary user) {
+        if (user == null) {
+            return null;
+        }
+        Map<String, Object> map = new LinkedHashMap<>();
+        map.put("id", user.id());
+        map.put("fullName", user.fullName());
+        return map;
+    }
+}

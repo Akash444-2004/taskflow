@@ -52,6 +52,25 @@ class RateLimitFilterTest {
     }
 
     @Test
+    void appliesTheGlobalLimitToTheMcpEndpoint() throws Exception {
+        RateLimitFilter filter = new RateLimitFilter(
+                new RateLimitProperties(true, 2, 10, 3, 5, true),
+                objectMapper
+        );
+
+        for (int attempt = 0; attempt < 2; attempt++) {
+            MockHttpServletResponse response = new MockHttpServletResponse();
+            filter.doFilter(request("POST", "/mcp", "198.51.100.40"), response, (req, res) -> { });
+            assertThat(response.getStatus()).isEqualTo(200);
+        }
+
+        MockHttpServletResponse blocked = new MockHttpServletResponse();
+        filter.doFilter(request("POST", "/mcp", "198.51.100.40"), blocked, (req, res) -> { });
+        assertThat(blocked.getStatus()).isEqualTo(429);
+        assertThat(blocked.getContentAsString()).contains("RATE_LIMIT_EXCEEDED");
+    }
+
+    @Test
     void leavesNonApiTrafficAndPreflightRequestsAlone() throws Exception {
         RateLimitFilter filter = new RateLimitFilter(properties(1), objectMapper);
 
