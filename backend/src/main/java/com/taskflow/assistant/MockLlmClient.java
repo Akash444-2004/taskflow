@@ -40,21 +40,59 @@ public class MockLlmClient implements LlmClient {
             "\\bdue(?:\\s+date)?(?:\\s+(?:on|by|to))?\\s*:?\\s*(\\d{4}-\\d{2}-\\d{2})\\b"
                     + "|\\bby\\s+(\\d{4}-\\d{2}-\\d{2})\\b",
             Pattern.CASE_INSENSITIVE);
+    private static final Pattern START_DATE = Pattern.compile(
+            "\\bstart(?:ing)?(?:\\s+date)?(?:\\s+(?:on|by|to))?\\s*:?\\s*(\\d{4}-\\d{2}-\\d{2})\\b",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern EMAIL = Pattern.compile("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}");
+    private static final Pattern COMMENT_ID = Pattern.compile(
+            "\\bcomment\\s*#?\\s*(\\d+)\\b", Pattern.CASE_INSENSITIVE);
+    private static final Pattern MEMBER_USER_ID = Pattern.compile(
+            "\\b(?:user|member)\\s*#?\\s*(\\d+)\\b", Pattern.CASE_INSENSITIVE);
+    private static final Pattern PROJECT_NAME = Pattern.compile(
+            "\\bproject\\s+(?:called\\s+|titled\\s+|named\\s+)?(.+?)"
+                    + "(?=\\s+(?:with|due|starting|status|as)\\b|$)",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern RENAMED_PROJECT = Pattern.compile(
+            "\\b(?:rename|retitle)\\s+(?:the\\s+)?project\\b.*?\\bto\\s+(.+)$",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern PROJECT_NAME_CHANGE = Pattern.compile(
+            "\\bname\\s*(?:to|:)\\s*(.+)$",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern TASK_RENAME = Pattern.compile(
+            "\\b(?:rename|retitle)\\s+task\\s*#?\\d+\\s+to\\s+(.+)$",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern TASK_TITLE_CHANGE = Pattern.compile(
+            "\\btitle\\s*(?:to|:)\\s*(.+)$",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern TASK_DESCRIPTION = Pattern.compile(
+            "\\bdescription\\s*(?:to|:)\\s*[\"']([^\"']+)[\"']",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern TASK_DESCRIPTION_RAW = Pattern.compile(
+            "\\bdescription\\s*(?:to|:)\\s*(.+)$",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern ASSIGNEE_ID = Pattern.compile(
+            "\\b(?:assign(?:ed)?|move)\\b.*?\\bto\\s+(?:user\\s*#?|#)?(\\d+)\\b",
+            Pattern.CASE_INSENSITIVE);
 
     private static final String HELP = """
-            I'm TaskFlow Copilot. I can use TaskFlow's MCP tools for you, for example:
+            I'm Ben, TaskFlow's agentic assistant. I can use TaskFlow's MCP tools for you, for example:
             - "What's overdue?"
             - "List my projects"
             - "Show my tasks"
-            - "Give me a dashboard summary"
             - "Summarize project Launch"
+            - "Create a project called Website"
+            - "Rename project Launch to Launch 2"
             - "Create a task \\"Write docs\\" in Launch due 2026-12-31"
             - "Mark task 12 as completed"
-            Changes are only made after you approve the proposed action.""";
+            - "Delete task 12" or "Delete project Website"
+            - "Add alice@example.com to project Launch"
+            - "Comment \\"Looks good\\" on task 12"
+            Every change is proposed first and only runs after you approve it.""";
 
     private static final String FALLBACK = """
             I'm not sure what you'd like me to do. Try "What's overdue?", "Show my tasks", \
             "List my projects", "Summarize project Launch", "Create a task ...", \
+            "Create a project ...", "Delete task 12", "Add alice@example.com to project Launch", \
             or "Mark task 12 as completed".""";
 
     private final ObjectMapper objectMapper;
@@ -97,8 +135,83 @@ public class MockLlmClient implements LlmClient {
         if (cmd.matches("^(hi|hello|hey|help|what can you do|how can you help|what do you do)\\b.*")) {
             return text(HELP);
         }
+        if (isCreateProjectIntent(cmd)) {
+            return createProjectCall(userText);
+        }
         if (isCreateIntent(cmd)) {
             return toolCall("taskflow_list_projects", Map.of());
+        }
+        if (isDeleteTaskIntent(cmd)) {
+            Long taskId = taskId(cmd);
+            if (taskId != null) {
+                return toolCall("taskflow_delete_task", args("taskId", taskId));
+            }
+            return text("Which task should I delete? Give me the task id, for example: "
+                    + "`delete task 12`.");
+        }
+        if (isDeleteProjectIntent(cmd)) {
+            Long projectId = explicitProjectId(userText);
+            if (projectId != null) {
+                return toolCall("taskflow_delete_project", args("projectId", projectId));
+            }
+            return toolCall("taskflow_list_projects", Map.of());
+        }
+        if (isUpdateProjectIntent(cmd)) {
+            Long projectId = explicitProjectId(userText);
+            if (projectId != null) {
+                return projectUpdateCall(userText, projectId);
+            }
+            return toolCall("taskflow_list_projects", Map.of());
+        }
+        if (isAddMemberIntent(cmd)) {
+            Long projectId = explicitProjectId(userText);
+            String email = firstEmail(userText);
+            if (projectId != null && email != null) {
+                return toolCall("taskflow_add_project_member",
+                        args("projectId", projectId, "email", email));
+            }
+            return toolCall("taskflow_list_projects", Map.of());
+        }
+        if (isRemoveMemberIntent(cmd)) {
+            Long projectId = explicitProjectId(userText);
+            Long memberUserId = memberUserId(userText);
+            if (projectId != null && memberUserId != null) {
+                return toolCall("taskflow_remove_project_member",
+                        args("projectId", projectId, "memberUserId", memberUserId));
+            }
+            return toolCall("taskflow_list_projects", Map.of());
+        }
+        if (isLeaveProjectIntent(cmd)) {
+            Long projectId = explicitProjectId(userText);
+            if (projectId != null) {
+                return toolCall("taskflow_leave_project", args("projectId", projectId));
+            }
+            return toolCall("taskflow_list_projects", Map.of());
+        }
+        if (isDeleteCommentIntent(cmd)) {
+            Long commentId = commentId(cmd);
+            if (commentId != null) {
+                return toolCall("taskflow_delete_comment", args("commentId", commentId));
+            }
+            return text("Which comment should I delete? Give me the comment id, for example: "
+                    + "`delete comment 3`.");
+        }
+        if (isAddCommentIntent(cmd)) {
+            Long taskId = taskId(cmd);
+            String content = firstQuoted(userText);
+            if (taskId != null && content != null) {
+                return toolCall("taskflow_add_comment",
+                        args("taskId", taskId, "content", content));
+            }
+            return text("Which task should I comment on, and what should the comment say? "
+                    + "For example: `comment \"Looks good\" on task 12`.");
+        }
+        if (isListCommentsIntent(cmd)) {
+            Long taskId = taskId(cmd);
+            if (taskId != null) {
+                return toolCall("taskflow_list_comments", args("taskId", taskId));
+            }
+            return text("Which task's comments should I list? Give me the task id.");
         }
         if (isUpdateIntent(cmd)) {
             return startUpdate(userText, cmd);
@@ -204,6 +317,7 @@ public class MockLlmClient implements LlmClient {
             case "taskflow_my_tasks" -> text(formatMyTasks(data));
             case "taskflow_dashboard" -> text(formatDashboard(data));
             case "taskflow_whoami" -> text(formatWhoami(data));
+            case "taskflow_list_comments" -> text(formatComments(data));
             default -> text("Done.");
         };
     }
@@ -215,6 +329,61 @@ public class MockLlmClient implements LlmClient {
         }
         if (isCreateIntent(cmd)) {
             return createTaskCall(userText, cmd, projects);
+        }
+        if (isDeleteProjectIntent(cmd)) {
+            JsonNode project = selectProject(userText, projects);
+            if (project == null) {
+                return text(projectChoiceMessage(projects, "delete"));
+            }
+            return toolCall("taskflow_delete_project",
+                    args("projectId", project.path("id").asLong()));
+        }
+        if (isUpdateProjectIntent(cmd)) {
+            JsonNode project = selectProject(userText, projects);
+            if (project == null) {
+                return text(projectChoiceMessage(projects, "update"));
+            }
+            return projectUpdateCall(userText, project.path("id").asLong());
+        }
+        if (isAddMemberIntent(cmd)) {
+            JsonNode project = selectProject(userText, projects);
+            if (project == null) {
+                return text(projectChoiceMessage(projects, "add the member to"));
+            }
+            String email = firstEmail(userText);
+            if (email == null) {
+                return text("Which email address should I add? For example: "
+                        + "`add alice@example.com to project " + project.path("name").asString("Launch")
+                        + "`.");
+            }
+            return toolCall("taskflow_add_project_member", args(
+                    "projectId", project.path("id").asLong(),
+                    "email", email
+            ));
+        }
+        if (isRemoveMemberIntent(cmd)) {
+            JsonNode project = selectProject(userText, projects);
+            if (project == null) {
+                return text(projectChoiceMessage(projects, "remove the member from"));
+            }
+            Long memberUserId = memberUserId(userText);
+            if (memberUserId == null) {
+                return text("Which user should I remove? Use their user id from the project's "
+                        + "member list, for example: `remove user 7 from project "
+                        + project.path("name").asString("Launch") + "`.");
+            }
+            return toolCall("taskflow_remove_project_member", args(
+                    "projectId", project.path("id").asLong(),
+                    "memberUserId", memberUserId
+            ));
+        }
+        if (isLeaveProjectIntent(cmd)) {
+            JsonNode project = selectProject(userText, projects);
+            if (project == null) {
+                return text(projectChoiceMessage(projects, "leave"));
+            }
+            return toolCall("taskflow_leave_project",
+                    args("projectId", project.path("id").asLong()));
         }
         if (isProjectSummaryIntent(cmd)) {
             JsonNode project = selectProject(userText, projects);
@@ -254,6 +423,114 @@ public class MockLlmClient implements LlmClient {
                 "priority", extractPriority(userText),
                 "dueDate", extractDueDate(userText)
         ));
+    }
+
+    private LlmResponse createProjectCall(String userText) {
+        String name = extractProjectName(userText);
+        if (name == null || name.length() < 2) {
+            return text("Sure \u2014 what should the project be called? For example: "
+                    + "Create a project called \"Website refresh\".");
+        }
+        return toolCall("taskflow_create_project", args(
+                "name", name,
+                "status", extractProjectStatus(userText),
+                "startDate", extractStartDate(userText),
+                "dueDate", extractDueDate(userText)
+        ));
+    }
+
+    private LlmResponse projectUpdateCall(String userText, long projectId) {
+        Map<String, Object> args = new LinkedHashMap<>();
+        args.put("projectId", projectId);
+
+        Matcher renamed = RENAMED_PROJECT.matcher(userText);
+        Matcher nameChange = PROJECT_NAME_CHANGE.matcher(userText);
+        if (renamed.find()) {
+            args.put("name", cleanTitle(renamed.group(1)));
+        } else if (nameChange.find()) {
+            args.put("name", cleanTitle(nameChange.group(1)));
+        }
+        String status = extractProjectStatus(userText);
+        if (status != null) {
+            args.put("status", status);
+        }
+        String startDate = extractStartDate(userText);
+        if (startDate != null) {
+            args.put("startDate", startDate);
+        }
+        String dueDate = extractDueDate(userText);
+        if (dueDate != null) {
+            args.put("dueDate", dueDate);
+        }
+        if (args.size() == 1) {
+            return text("What should I change on project #" + projectId
+                    + "? I can update its name, status, start date or due date.");
+        }
+        return toolCall("taskflow_update_project", args);
+    }
+
+    private static String extractProjectName(String userText) {
+        Matcher named = NAMED_TITLE.matcher(userText);
+        if (named.find()) {
+            String name = cleanTitle(named.group(1));
+            if (name.length() >= 2) {
+                return capitalize(name);
+            }
+        }
+        Matcher project = PROJECT_NAME.matcher(userText);
+        if (project.find()) {
+            String name = cleanTitle(project.group(1));
+            if (name.length() >= 2 && !name.matches("(?i)\\d+")) {
+                return capitalize(name);
+            }
+        }
+        String quoted = firstQuoted(userText);
+        return quoted == null ? null : cleanTitle(quoted);
+    }
+
+    private static String extractProjectStatus(String text) {
+        String cmd = text.toLowerCase(Locale.ROOT);
+        if (cmd.contains("on hold") || cmd.contains("on_hold") || cmd.contains("paused")) {
+            return "ON_HOLD";
+        }
+        if (cmd.contains("planning") || cmd.contains("planned")) {
+            return "PLANNING";
+        }
+        if (cmd.contains("active")) {
+            return "ACTIVE";
+        }
+        if (cmd.contains("complete") || cmd.contains("done") || cmd.contains("finish")) {
+            return "COMPLETED";
+        }
+        return null;
+    }
+
+    private static String extractStartDate(String text) {
+        Matcher matcher = START_DATE.matcher(text);
+        return matcher.find() ? matcher.group(1) : null;
+    }
+
+    private static String firstEmail(String text) {
+        Matcher matcher = EMAIL.matcher(text);
+        return matcher.find() ? matcher.group() : null;
+    }
+
+    private static Long commentId(String cmd) {
+        Matcher matcher = COMMENT_ID.matcher(cmd);
+        return matcher.find() ? parseLong(matcher.group(1)) : null;
+    }
+
+    private static Long memberUserId(String text) {
+        Matcher matcher = MEMBER_USER_ID.matcher(text);
+        return matcher.find() ? parseLong(matcher.group(1)) : null;
+    }
+
+    private static Long parseLong(String value) {
+        try {
+            return Long.parseLong(value);
+        } catch (NumberFormatException ignored) {
+            return null;
+        }
     }
 
     private static boolean alreadyFetchedTask(List<ToolExchange> turn) {
@@ -362,9 +639,63 @@ public class MockLlmClient implements LlmClient {
         return text;
     }
 
+    private static boolean isCreateProjectIntent(String cmd) {
+        return cmd.matches("^(?:create|make|new)\\s+(?:a\\s+|an\\s+)?(?:new\\s+)?projects?\\b.*")
+                || cmd.matches("^(?:create|make)\\s+project\\s+.*");
+    }
+
+    private static boolean isDeleteProjectIntent(String cmd) {
+        return cmd.matches("^(?:delete|remove|destroy|archive)\\b.*\\bprojects?\\b.*")
+                && !cmd.contains(" from project")
+                && !cmd.matches(".*\\b(?:member|user)\\b.*");
+    }
+
+    private static boolean isUpdateProjectIntent(String cmd) {
+        return cmd.contains("project")
+                && (cmd.startsWith("rename ") || cmd.startsWith("retitle ")
+                || cmd.startsWith("update project") || cmd.startsWith("change project")
+                || cmd.matches("^(?:rename|retitle)\\s+.*\\bproject\\b.*"));
+    }
+
+    private static boolean isAddMemberIntent(String cmd) {
+        if (!cmd.startsWith("add ") && !cmd.startsWith("invite ")) {
+            return false;
+        }
+        return (cmd.contains("project") || cmd.contains("member") || cmd.contains("to "))
+                && firstEmail(cmd) != null;
+    }
+
+    private static boolean isRemoveMemberIntent(String cmd) {
+        return cmd.matches("^(?:remove|delete)\\b.*\\b(?:member|user)\\b.*")
+                && (cmd.contains("from project") || cmd.contains("project"));
+    }
+
+    private static boolean isLeaveProjectIntent(String cmd) {
+        return cmd.matches("^(?:leave|quit)\\b.*\\bprojects?\\b.*");
+    }
+
+    private static boolean isDeleteTaskIntent(String cmd) {
+        return cmd.matches("^(?:delete|remove|destroy)\\b.*\\btasks?\\b.*");
+    }
+
+    private static boolean isDeleteCommentIntent(String cmd) {
+        return cmd.matches("^(?:delete|remove)\\b.*\\bcomments?\\b.*");
+    }
+
+    private static boolean isAddCommentIntent(String cmd) {
+        return (cmd.matches("^(?:comment|add\\s+(?:a\\s+)?comment)\\b.*"))
+                && (cmd.contains("task") || taskId(cmd) != null);
+    }
+
+    private static boolean isListCommentsIntent(String cmd) {
+        return cmd.contains("comment") && !cmd.matches("^.*\\b(?:delete|remove)\\b.*");
+    }
+
     private static boolean isCreateIntent(String cmd) {
         return cmd.matches("^(?:create|add|make|new)\\b.*\\btasks?\\b.*")
-                && !cmd.matches("^(?:add|create)\\s+task\\s*#?\\d+.*");
+                && taskId(cmd) == null
+                && !cmd.contains("comment")
+                && !cmd.contains("member");
     }
 
     private static boolean isUpdateIntent(String cmd) {
@@ -701,6 +1032,24 @@ public class MockLlmClient implements LlmClient {
             if (user.path("id").isNumber()) {
                 sb.append(", user #").append(user.path("id").asLong());
             }
+        }
+        return sb.toString();
+    }
+
+    private static String formatComments(JsonNode data) {
+        if (!data.isArray() || data.isEmpty()) {
+            return "That task has no comments yet.";
+        }
+        StringBuilder sb = new StringBuilder("Comments:");
+        int shown = 0;
+        for (JsonNode comment : data) {
+            if (shown++ >= MAX_LISTED) {
+                break;
+            }
+            JsonNode author = comment.path("author");
+            sb.append("\n- #").append(comment.path("id").asLong()).append(" by **")
+                    .append(author.path("fullName").asString("Unknown")).append("**: ")
+                    .append(comment.path("content").asString(""));
         }
         return sb.toString();
     }

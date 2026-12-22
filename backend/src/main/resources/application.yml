@@ -81,3 +81,9 @@ app:
     base-url: ${AI_BASE_URL:https://api.openai.com/v1}
     model: ${AI_MODEL:gpt-4o-mini}
     max-steps: ${AI_MAX_STEPS:8}
+  assistant:
+    # Copilot conversations are stored per user. Approvals are server-owned,
+    # single-use and expire; a new proposal supersedes the previous one.
+    pending-action-ttl: ${ASSISTANT_PENDING_TTL:PT15M}
+    chat-per-minute: ${ASSISTANT_CHAT_PER_MINUTE:30}
+    max-conversations: ${ASSISTANT_MAX_CONVERSATIONS:50}

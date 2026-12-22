@@ -11,7 +11,7 @@ public class AiUnavailableException extends ApiException {
         super(
                 HttpStatus.SERVICE_UNAVAILABLE,
                 "AI_NOT_CONFIGURED",
-                "The TaskFlow Copilot is not configured yet. Set AI_API_KEY on the backend, "
+                "Ben is not configured yet. Set AI_API_KEY on the backend, "
                         + "or use AI_PROVIDER=mock for the offline demo."
         );
     }

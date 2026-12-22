@@ -20,7 +20,7 @@ import tools.jackson.databind.ObjectMapper;
  * point at any compatible endpoint through {@code AI_BASE_URL}.
  */
 @Configuration
-@EnableConfigurationProperties(AiProperties.class)
+@EnableConfigurationProperties({ AiProperties.class, AssistantProperties.class })
 public class AiConfig {
 
     @Bean
