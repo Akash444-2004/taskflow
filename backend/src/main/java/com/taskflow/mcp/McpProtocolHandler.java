@@ -121,11 +121,12 @@ public class McpProtocolHandler {
         serverInfo.put("version", SERVER_VERSION);
 
         result.put("instructions",
-                "Tools for TaskFlow project and task management. Every call runs as the authenticated "
-                        + "TaskFlow user and respects project membership, roles and task rules. "
-                        + "Read tools are safe to call freely. Write tools (taskflow_create_task, "
-                        + "taskflow_update_task) change data; in TaskFlow Copilot they require the "
-                        + "user's explicit approval before they are executed.");
+                "Tools for TaskFlow projects, tasks, members and comments. Every call runs as the "
+                        + "authenticated TaskFlow user and respects project membership, roles and task "
+                        + "rules. Read tools are safe to call freely. Write tools change data; in "
+                        + "TaskFlow's Ben assistant every write is stored on the server and requires "
+                        + "the user's explicit approval before it is executed. Destructive tools "
+                        + "permanently remove data and are marked with destructiveHint.");
         return result;
     }
 
@@ -142,7 +143,7 @@ public class McpProtocolHandler {
             ObjectNode annotations = node.putObject("annotations");
             annotations.put("title", tool.title());
             annotations.put("readOnlyHint", tool.readOnly());
-            annotations.put("destructiveHint", false);
+            annotations.put("destructiveHint", tool.destructive());
             annotations.put("idempotentHint", tool.idempotent());
             annotations.put("openWorldHint", false);
         }

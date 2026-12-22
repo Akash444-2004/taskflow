@@ -13,15 +13,15 @@ TaskFlow is a project and task manager for small teams. You create a project, ad
 - Tasks with a board and list view, priorities, assignees, due dates, search and filters.
 - Comments on tasks, plus a dashboard with counts, a status chart and upcoming work.
 - An admin area for searching accounts and enabling or disabling them.
-- **TaskFlow Copilot**: an in-app AI assistant that answers questions and proposes task changes for approval.
-- **TaskFlow MCP server**: a Model Context Protocol endpoint exposing the same permission-aware tools to any MCP client.
+- **Ben**: an in-app agentic assistant with a green hourglass logo, persistent per-user chat history and server-tracked approvals for every change.
+- **TaskFlow MCP server**: a Model Context Protocol endpoint exposing permission-aware read and write tools for tasks, projects, members and comments to any MCP client.
 - Light and dark themes, keyboard-friendly dialogs and a `Ctrl/Cmd + K` command palette.
 
 ## Stack
 
 The backend is Spring Boot 4 on Java 21 with PostgreSQL and Flyway. The frontend is React 19 with Vite, React Router and Tailwind. Tests are JUnit 5 and Vitest.
 
-The MCP server, the Copilot agent and the model-provider client are all written in Java and run inside the Spring Boot backend — there is no separate AI service.
+The MCP server, the Ben agent and the model-provider client are all written in Java and run inside the Spring Boot backend — there is no separate AI service.
 
 ## Project structure
 
@@ -31,7 +31,7 @@ taskflow/
 │   ├── src/main/java/       controllers, services, entities and repositories
 │   │   └── com/taskflow/
 │   │       ├── mcp/         MCP protocol handler, tool catalog and shared tool executor
-│   │       └── assistant/   Copilot agent loop and LLM provider clients
+│   │       └── assistant/   Ben agent loop, conversation store and LLM provider clients
 │   ├── src/main/resources/  application.yml and Flyway migrations
 │   └── src/test/java/       integration tests
 ├── frontend/                React app
@@ -84,13 +84,13 @@ Once it's running:
 | API | http://localhost:8080 |
 | Health | http://localhost:8080/api/health |
 | MCP server | http://localhost:8080/mcp |
-| Copilot chat API | http://localhost:8080/api/assistant/chat |
+| Ben conversations API | http://localhost:8080/api/assistant/conversations |
 
 In the deployed demo, the API and MCP endpoint are at **https://taskflow-api-ycpp.onrender.com** (`/mcp`) and **https://taskflow-delta-henna.vercel.app/mcp** (proxied by Vercel). Render's free instance may take up to a minute to wake from sleep on the first request.
 
-The Copilot works with no API key by default: when `AI_API_KEY` is empty, `AI_PROVIDER=auto` falls back to the offline rule-based demo (`AI_PROVIDER=mock` forces it). That demo handles questions like "What's overdue?", task creation and status updates, and goes through the exact same MCP tools and approval flow as a real model. Set `AI_API_KEY` to use a real OpenAI-compatible model.
+Ben works with no API key by default: when `AI_API_KEY` is empty, `AI_PROVIDER=auto` falls back to the offline rule-based demo (`AI_PROVIDER=mock` forces it). That demo handles questions like "What's overdue?", task, project, member and comment changes, and goes through the exact same MCP tools and approval flow as a real model. Set `AI_API_KEY` to use a real OpenAI-compatible model.
 
-## MCP server and Copilot
+## MCP server and Ben
 
 ### MCP server
 
@@ -103,19 +103,29 @@ Available tools:
 | Tool | Kind | What it does |
 | --- | --- | --- |
 | `taskflow_whoami` | read | Current user's profile |
-| `taskflow_list_projects` | read | Projects the user belongs to |
+| `taskflow_list_projects` | read | Projects the user belongs to, with status/search filters |
 | `taskflow_get_project` | read | One project, if the user is a member |
 | `taskflow_project_summary` | read | Counts, overdue and due-soon tasks, and members for a project |
-| `taskflow_list_members` | read | Project members and their assignee ids |
+| `taskflow_list_members` | read | Project members and their user ids |
 | `taskflow_list_tasks` | read | Filter tasks by project, status, priority, assignee or search text |
 | `taskflow_my_tasks` | read | Tasks assigned to the signed-in user |
 | `taskflow_overdue_tasks` | read | Unfinished tasks past their due date |
 | `taskflow_dashboard` | read | Dashboard counts, status breakdown and upcoming tasks |
 | `taskflow_get_task` | read | One task with its project and assignee |
+| `taskflow_list_comments` | read | Comments on a task, oldest first |
 | `taskflow_create_task` | write | Create a task in a project the user belongs to |
 | `taskflow_update_task` | write | Update a task's title, description, status, priority, assignee or dates |
+| `taskflow_delete_task` | write (destructive) | Delete a task the user created or that belongs to a project the user owns |
+| `taskflow_create_project` | write | Create a project owned by the signed-in user |
+| `taskflow_update_project` | write | Update a project the user owns |
+| `taskflow_delete_project` | write (destructive) | Delete a project the user owns, including its tasks and comments |
+| `taskflow_add_project_member` | write | Add an existing account to a project the user owns |
+| `taskflow_remove_project_member` | write | Remove a member from a project the user owns (never the owner) |
+| `taskflow_leave_project` | write | Leave a project the user belongs to (the owner cannot leave) |
+| `taskflow_add_comment` | write | Add a comment to a task in a project the user belongs to |
+| `taskflow_delete_comment` | write (destructive) | Delete a comment the user wrote or on a task in a project the user owns |
 
-Tool definitions include JSON input schemas and MCP annotations (`readOnlyHint`, `destructiveHint: false`, `idempotentHint`, `openWorldHint: false`). Invalid arguments or business-rule failures return a normal MCP tool result with `isError: true` and a readable message, while unknown tools and malformed JSON-RPC requests return JSON-RPC errors.
+Tool definitions include JSON input schemas and MCP annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint: false`). Invalid arguments or business-rule failures return a normal MCP tool result with `isError: true` and a readable message, while unknown tools and malformed JSON-RPC requests return JSON-RPC errors.
 
 To connect an MCP client, get an access token from `POST /api/auth/login` and point the client at the endpoint:
 
@@ -133,20 +143,18 @@ To connect an MCP client, get an access token from `POST /api/auth/login` and po
 }
 ```
 
-### TaskFlow Copilot
+### Ben
 
-Open **Copilot** in the sidebar (route `/assistant`) and ask about your work or request a change. The React page sends the conversation to `POST /api/assistant/chat` with the signed-in user's token:
-
-```json
-{ "messages": [{ "role": "user", "content": "What's overdue?" }] }
-```
+Open **Ben** in the sidebar (route `/assistant`) and ask about your work or request a change. Ben has the green/black hourglass logo in the navigation, chat header, assistant avatars and empty state. Conversations, messages, pending proposals and approval audit records are stored in PostgreSQL per user; the UI restores the last active conversation after navigation or refresh and remembers its id in `localStorage` (`taskflow.ben.activeConversation`).
 
 The agent has no database access and no TaskFlow business logic of its own: it is only an LLM loop calling the same `McpToolService` tools exposed over `/mcp` for that user.
 
 - **Read tools** run automatically while the model works on an answer, and each response includes a `tools` trace of what ran.
-- **Write tools** (`taskflow_create_task`, `taskflow_update_task`) are never executed during the model loop. The backend validates the proposed arguments, returns a `pendingAction` (`id`, `tool`, `args`, `title`, `summary`) and shows the proposed change in the UI. Nothing is modified until the user clicks **Approve**.
-- **Approval** sends `{ "confirm": { "tool": "...", "args": { ... } } }`. The server re-validates the arguments and runs the tool as the signed-in user, so a forged approval cannot bypass permissions or status rules. A rejected approval returns an HTTP error and the UI keeps the proposal open; **Cancel** discards it locally without calling the backend.
-- The server only accepts `user` and `assistant` messages from the client (at most 40 messages of 8,000 characters), requires the last message to be from the user, and ignores chat history when a confirmation is supplied. The system prompt tells the model to treat TaskFlow text as data, not instructions, and enforces the one-step task status flow (`TODO -> IN_PROGRESS -> COMPLETED`, and back).
+- **Write tools** (all task, project, member and comment mutations) are never executed during the model loop. The backend validates the proposed arguments, stores the proposal on the server and returns a `pendingAction` handle (`id`, `tool`, `args`, `title`, `summary`). Nothing is modified until the user clicks **Approve**.
+- **Approval** uses the server-owned proposal ids: `POST /api/assistant/conversations/{conversationId}/actions/{actionId}/confirm` claims the exact stored arguments once and runs them as the signed-in user, so a forged or replayed confirmation cannot bypass permissions or status rules. Proposals expire after `ASSISTANT_PENDING_TTL` (15 minutes by default), are single-use, and a new proposal supersedes the previous pending one. **Cancel** marks the proposal cancelled via `POST /api/assistant/conversations/{conversationId}/actions/{actionId}/cancel`. A rejected approval returns an HTTP error and the UI keeps the proposal open.
+- **Conversations** are private to their owner: `GET /api/assistant/conversations` lists them, `POST /api/assistant/conversations` creates one, `GET`, `PATCH` and `DELETE /api/assistant/conversations/{conversationId}` read, rename and delete one, and `POST /api/assistant/conversations/{conversationId}/messages` sends `{ "content": "..." }`. Attempts to read or change another user's conversation return `404`. Limits come from `ASSISTANT_CHAT_PER_MINUTE` and `ASSISTANT_MAX_CONVERSATIONS`.
+- The original stateless `POST /api/assistant/chat` endpoint remains for compatibility. It still persists a conversation and only approves exact arguments that match a server-owned pending proposal; it ignores chat history when a confirmation is supplied.
+- Each message is limited to 8,000 characters, the last 40 messages are sent to the model, and the legacy `/chat` endpoint accepts only `user` and `assistant` roles (at most 40 messages). Ben never mutates admin accounts or passwords. The system prompt tells the model to treat TaskFlow text as data, not instructions, and enforces the one-step task status flow (`TODO -> IN_PROGRESS -> COMPLETED`, and back). Comment editing and admin account changes are not exposed as tools.
 
 ### Model configuration
 
@@ -155,10 +163,13 @@ The agent talks to any OpenAI-compatible `/chat/completions` endpoint. Set these
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `AI_PROVIDER` | `auto` | `auto` uses the OpenAI-compatible provider when `AI_API_KEY` is set and falls back to the offline rule-based demo otherwise; `openai` requires a key (503 `AI_NOT_CONFIGURED` if missing); `mock` always runs the demo |
-| `AI_API_KEY` | _(empty)_ | API key for the provider; when empty with `AI_PROVIDER=auto` or `mock`, Copilot uses the offline rule-based demo |
+| `AI_API_KEY` | _(empty)_ | API key for the provider; when empty with `AI_PROVIDER=auto` or `mock`, Ben uses the offline rule-based demo |
 | `AI_BASE_URL` | `https://api.openai.com/v1` | OpenAI-compatible base URL (OpenAI, Groq, OpenRouter, Ollama, vLLM, ...) |
 | `AI_MODEL` | `gpt-4o-mini` | Model name sent to the provider |
 | `AI_MAX_STEPS` | `8` | Maximum tool-loop steps per chat turn (1–20) |
+| `ASSISTANT_PENDING_TTL` | `PT15M` | How long a server-owned approval proposal stays valid (1 minute to 24 hours) |
+| `ASSISTANT_CHAT_PER_MINUTE` | `30` | Per-user Ben message limit per minute |
+| `ASSISTANT_MAX_CONVERSATIONS` | `50` | Maximum stored conversations per user |
 
 The MCP endpoint and all normal TaskFlow features work with or without an AI provider. The backend tests run with `AI_PROVIDER=mock`, so they need no key or network access.
 
@@ -182,7 +193,7 @@ npm run build
 
 ## Configuration
 
-The scripts set good defaults, so you usually won't need a `.env` file. If you want to override something, copy `backend/.env.example` to `backend/.env`. The important database variables are `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, `SERVER_PORT`, `FRONTEND_URL` and `JWT_SECRET`. For the Copilot, see the `AI_PROVIDER`, `AI_API_KEY`, `AI_BASE_URL`, `AI_MODEL` and `AI_MAX_STEPS` variables above.
+The scripts set good defaults, so you usually won't need a `.env` file. If you want to override something, copy `backend/.env.example` to `backend/.env`. The important database variables are `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, `SERVER_PORT`, `FRONTEND_URL` and `JWT_SECRET`. For Ben, see the `AI_PROVIDER`, `AI_API_KEY`, `AI_BASE_URL`, `AI_MODEL`, `AI_MAX_STEPS`, `ASSISTANT_PENDING_TTL`, `ASSISTANT_CHAT_PER_MINUTE` and `ASSISTANT_MAX_CONVERSATIONS` variables above.
 
 ## Troubleshooting
 
@@ -191,4 +202,4 @@ The scripts set good defaults, so you usually won't need a `.env` file. If you w
 - **Password authentication failed** — the scripts assume the `postgres` user. Set `DB_USERNAME` and `DB_URL` if you use a different account.
 - **Backend tests can't connect** — create `taskflow_test` and set `TEST_DB_PASSWORD`.
 - **Sessions acting up** — delete `.dev/jwt.secret` and restart the backend.
-- **Copilot says AI is not configured** — this only happens when `AI_PROVIDER=openai` is set without `AI_API_KEY`. Set the key, switch to `AI_PROVIDER=auto`/`mock`, or leave the provider unset to use the offline demo. The MCP endpoint does not need an AI key.
+- **Ben says AI is not configured** — this only happens when `AI_PROVIDER=openai` is set without `AI_API_KEY`. Set the key, switch to `AI_PROVIDER=auto`/`mock`, or leave the provider unset to use the offline demo. The MCP endpoint does not need an AI key.

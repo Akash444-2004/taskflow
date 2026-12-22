@@ -9,12 +9,12 @@ import {
   Moon,
   Search,
   ShieldCheck,
-  Sparkles,
   Sun,
   UserRound,
   X
 } from "lucide-react";
 
+import BenLogo from "../BenLogo";
 import Brand from "../Brand";
 import Avatar from "../ui/Avatar";
 import CommandPalette from "../ui/CommandPalette";
@@ -26,7 +26,7 @@ const NAV_ITEMS = [
   { to: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
   { to: "/projects", label: "Projects", icon: FolderKanban },
   { to: "/tasks", label: "My tasks", icon: ListTodo },
-  { to: "/assistant", label: "Copilot", icon: Sparkles },
+  { to: "/assistant", label: "Ben", icon: BenLogo, isLogo: true },
   { to: "/profile", label: "Profile", icon: UserRound }
 ];
 
@@ -73,7 +73,7 @@ export default function AppLayout() {
       </div>
 
       <nav className="flex-1 space-y-1 px-3 py-4" aria-label="Primary navigation">
-        {navItems.map(({ to, label, icon: Icon }) => (
+        {navItems.map(({ to, label, icon: Icon, isLogo }) => (
           <NavLink
             key={to}
             to={to}
@@ -86,7 +86,11 @@ export default function AppLayout() {
               )
             }
           >
-            <Icon className="h-4 w-4" aria-hidden="true" />
+            {isLogo ? (
+              <Icon className="h-5 w-5" />
+            ) : (
+              <Icon className="h-4 w-4" aria-hidden="true" />
+            )}
             {label}
           </NavLink>
         ))}

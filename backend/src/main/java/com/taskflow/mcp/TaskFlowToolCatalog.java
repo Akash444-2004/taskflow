@@ -7,17 +7,21 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Objects;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
+import java.util.regex.Pattern;
 
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
+import com.taskflow.dto.comment.CommentRequest;
+import com.taskflow.dto.comment.CommentResponse;
 import com.taskflow.dto.common.PageResponse;
-import com.taskflow.dto.dashboard.DashboardResponse;
+import com.taskflow.dto.project.AddProjectMemberRequest;
 import com.taskflow.dto.project.ProjectMemberResponse;
+import com.taskflow.dto.project.ProjectRequest;
 import com.taskflow.dto.project.ProjectResponse;
 import com.taskflow.dto.task.TaskRequest;
 import com.taskflow.dto.task.TaskResponse;
@@ -25,6 +29,7 @@ import com.taskflow.dto.user.UserSummary;
 import com.taskflow.enums.ProjectStatus;
 import com.taskflow.enums.TaskPriority;
 import com.taskflow.enums.TaskStatus;
+import com.taskflow.service.CommentService;
 import com.taskflow.service.DashboardService;
 import com.taskflow.service.ProjectService;
 import com.taskflow.service.TaskService;
@@ -49,23 +54,29 @@ public class TaskFlowToolCatalog {
     private static final String ASSIGNMENT_NOTE =
             "TaskFlow enforces one-step status transitions: TODO -> IN_PROGRESS, "
                     + "IN_PROGRESS -> TODO or COMPLETED, COMPLETED -> IN_PROGRESS.";
+    private static final Pattern EMAIL = Pattern.compile(
+            "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$"
+    );
 
     private final TaskService taskService;
     private final ProjectService projectService;
     private final DashboardService dashboardService;
     private final UserService userService;
+    private final CommentService commentService;
     private final List<McpTool> tools;
 
     public TaskFlowToolCatalog(
             TaskService taskService,
             ProjectService projectService,
             DashboardService dashboardService,
-            UserService userService
+            UserService userService,
+            CommentService commentService
     ) {
         this.taskService = taskService;
         this.projectService = projectService;
         this.dashboardService = dashboardService;
         this.userService = userService;
+        this.commentService = commentService;
         this.tools = buildTools();
     }
 
@@ -86,7 +97,8 @@ public class TaskFlowToolCatalog {
                         "taskflow_list_projects",
                         "List projects",
                         "List projects the signed-in user belongs to, most recently updated first. "
-                                + "Use this to find a project id before listing tasks or creating a task.",
+                                + "Use this to find a project id before listing tasks, managing members "
+                                + "or changing a project.",
                         ToolSchemas.object(ToolSchemas.props(
                                 "status", ToolSchemas.enumString("Filter by project status.", PROJECT_STATUS_VALUES),
                                 "search", ToolSchemas.string("Match project name or description.", null, 100),
@@ -130,7 +142,8 @@ public class TaskFlowToolCatalog {
                 read(
                         "taskflow_list_members",
                         "List project members",
-                        "List the members of a project with their user ids. Use the ids to assign a task.",
+                        "List the members of a project with their user ids and emails. Use the ids to "
+                                + "assign a task or remove a member.",
                         ToolSchemas.object(ToolSchemas.props(
                                 "projectId", ToolSchemas.integer("TaskFlow project id.", 1, Long.MAX_VALUE)
                         ), List.of("projectId")),
@@ -258,11 +271,21 @@ public class TaskFlowToolCatalog {
                         ), List.of("taskId")),
                         (userId, args) -> taskService.get(args.requiredLong("taskId"), userId)
                 ),
-                new McpTool(
+                read(
+                        "taskflow_list_comments",
+                        "List task comments",
+                        "List comments on a task, oldest first. Use this before deleting a comment or when "
+                                + "the user asks what people discussed on a task.",
+                        ToolSchemas.object(ToolSchemas.props(
+                                "taskId", ToolSchemas.integer("Task whose comments should be listed.", 1, Long.MAX_VALUE)
+                        ), List.of("taskId")),
+                        (userId, args) -> commentService.list(args.requiredLong("taskId"), userId)
+                ),
+                write(
                         "taskflow_create_task",
                         "Create task",
-                        "Create a task in a project. Requires confirmation from the user. Resolve the "
-                                + "projectId first with taskflow_list_projects. " + DATE_DESCRIPTION,
+                        "Create a task in a project. Resolve the projectId first with taskflow_list_projects. "
+                                + DATE_DESCRIPTION,
                         ToolSchemas.object(ToolSchemas.props(
                                 "projectId", ToolSchemas.integer("Project that will own the task.", 1, Long.MAX_VALUE),
                                 "title", ToolSchemas.string("Short task title.", 2, 160),
@@ -296,12 +319,11 @@ public class TaskFlowToolCatalog {
                             return result;
                         }
                 ),
-                new McpTool(
+                write(
                         "taskflow_update_task",
                         "Update task",
-                        "Change a task's status, priority, assignee, title, description or dates. Requires "
-                                + "confirmation from the user. Only send the fields that should change. "
-                                + ASSIGNMENT_NOTE,
+                        "Change a task's status, priority, assignee, title, description or dates. Only send "
+                                + "the fields that should change. " + ASSIGNMENT_NOTE,
                         ToolSchemas.object(ToolSchemas.props(
                                 "taskId", ToolSchemas.integer("Task to update.", 1, Long.MAX_VALUE),
                                 "title", ToolSchemas.string("New title.", 2, 160),
@@ -318,10 +340,229 @@ public class TaskFlowToolCatalog {
                                         ToolSchemas.string("New due date, or null to clear. " + DATE_DESCRIPTION)
                                 )
                         ), List.of("taskId")),
-                        false,
                         true,
+                        false,
                         TaskFlowToolCatalog::validateUpdateTask,
                         (userId, args) -> updateTask(userId, args)
+                ),
+                write(
+                        "taskflow_delete_task",
+                        "Delete task",
+                        "Permanently delete a task and its comments. Only the project owner or the task "
+                                + "creator can delete a task. This cannot be undone.",
+                        ToolSchemas.object(ToolSchemas.props(
+                                "taskId", ToolSchemas.integer("Task to delete.", 1, Long.MAX_VALUE)
+                        ), List.of("taskId")),
+                        true,
+                        true,
+                        args -> args.requiredLong("taskId"),
+                        (userId, args) -> {
+                            Long taskId = args.requiredLong("taskId");
+                            TaskResponse task = taskService.get(taskId, userId);
+                            taskService.delete(taskId, userId);
+                            Map<String, Object> result = new LinkedHashMap<>();
+                            result.put("deleted", true);
+                            result.put("taskId", taskId);
+                            result.put("title", task.title());
+                            result.put("projectId", task.projectId());
+                            return result;
+                        }
+                ),
+                write(
+                        "taskflow_create_project",
+                        "Create project",
+                        "Create a project owned by the signed-in user. " + DATE_DESCRIPTION,
+                        ToolSchemas.object(ToolSchemas.props(
+                                "name", ToolSchemas.string("Project name.", 2, 120),
+                                "description", ToolSchemas.string("Optional details.", null, 5000),
+                                "status", ToolSchemas.enumString("Defaults to ACTIVE.", PROJECT_STATUS_VALUES),
+                                "startDate", ToolSchemas.string("Optional start date. " + DATE_DESCRIPTION),
+                                "dueDate", ToolSchemas.string("Optional due date. " + DATE_DESCRIPTION)
+                        ), List.of("name")),
+                        false,
+                        false,
+                        TaskFlowToolCatalog::validateCreateProject,
+                        (userId, args) -> {
+                            ProjectRequest request = new ProjectRequest(
+                                    args.requiredString("name", 2, 120),
+                                    args.optionalString("description", 5000),
+                                    args.optionalDate("startDate"),
+                                    args.optionalDate("dueDate"),
+                                    args.optionalEnum("status", ProjectStatus.class)
+                            );
+                            ProjectResponse project = projectService.create(userId, request);
+                            Map<String, Object> result = new LinkedHashMap<>();
+                            result.put("created", true);
+                            result.put("project", project);
+                            return result;
+                        }
+                ),
+                write(
+                        "taskflow_update_project",
+                        "Update project",
+                        "Change a project's name, description, status or dates. Only the project owner can "
+                                + "update it. Only send the fields that should change.",
+                        ToolSchemas.object(ToolSchemas.props(
+                                "projectId", ToolSchemas.integer("Project to update.", 1, Long.MAX_VALUE),
+                                "name", ToolSchemas.string("New project name.", 2, 120),
+                                "description", ToolSchemas.nullable(
+                                        ToolSchemas.string("New description, or null to clear.", null, 5000)
+                                ),
+                                "status", ToolSchemas.enumString("New status.", PROJECT_STATUS_VALUES),
+                                "startDate", ToolSchemas.nullable(
+                                        ToolSchemas.string("New start date, or null to clear. " + DATE_DESCRIPTION)
+                                ),
+                                "dueDate", ToolSchemas.nullable(
+                                        ToolSchemas.string("New due date, or null to clear. " + DATE_DESCRIPTION)
+                                )
+                        ), List.of("projectId")),
+                        true,
+                        false,
+                        TaskFlowToolCatalog::validateUpdateProject,
+                        (userId, args) -> updateProject(userId, args)
+                ),
+                write(
+                        "taskflow_delete_project",
+                        "Delete project",
+                        "Permanently delete a project, its tasks, comments and memberships. Only the project "
+                                + "owner can delete it. This cannot be undone.",
+                        ToolSchemas.object(ToolSchemas.props(
+                                "projectId", ToolSchemas.integer("Project to delete.", 1, Long.MAX_VALUE)
+                        ), List.of("projectId")),
+                        true,
+                        true,
+                        args -> args.requiredLong("projectId"),
+                        (userId, args) -> {
+                            Long projectId = args.requiredLong("projectId");
+                            ProjectResponse project = projectService.get(projectId, userId);
+                            projectService.delete(projectId, userId);
+                            Map<String, Object> result = new LinkedHashMap<>();
+                            result.put("deleted", true);
+                            result.put("projectId", projectId);
+                            result.put("name", project.name());
+                            result.put("taskCount", project.taskCount());
+                            return result;
+                        }
+                ),
+                write(
+                        "taskflow_add_project_member",
+                        "Add project member",
+                        "Add an existing TaskFlow account to a project by email. Only the project owner can "
+                                + "add members.",
+                        ToolSchemas.object(ToolSchemas.props(
+                                "projectId", ToolSchemas.integer("Project to add the member to.", 1, Long.MAX_VALUE),
+                                "email", ToolSchemas.string("Email address of the existing TaskFlow account.", 3, 255)
+                        ), List.of("projectId", "email")),
+                        false,
+                        false,
+                        TaskFlowToolCatalog::validateAddMember,
+                        (userId, args) -> {
+                            Long projectId = args.requiredLong("projectId");
+                            ProjectMemberResponse member = projectService.addMember(
+                                    projectId,
+                                    userId,
+                                    new AddProjectMemberRequest(args.requiredString("email", 3, 255))
+                            );
+                            Map<String, Object> result = new LinkedHashMap<>();
+                            result.put("added", true);
+                            result.put("projectId", projectId);
+                            result.put("member", member);
+                            return result;
+                        }
+                ),
+                write(
+                        "taskflow_remove_project_member",
+                        "Remove project member",
+                        "Remove a member from a project by user id. Only the project owner can remove members; "
+                                + "the owner cannot be removed.",
+                        ToolSchemas.object(ToolSchemas.props(
+                                "projectId", ToolSchemas.integer("Project id.", 1, Long.MAX_VALUE),
+                                "memberUserId", ToolSchemas.integer(
+                                        "User id from taskflow_list_members.", 1, Long.MAX_VALUE
+                                )
+                        ), List.of("projectId", "memberUserId")),
+                        true,
+                        true,
+                        args -> {
+                            args.requiredLong("projectId");
+                            args.requiredLong("memberUserId");
+                        },
+                        (userId, args) -> {
+                            Long projectId = args.requiredLong("projectId");
+                            Long memberUserId = args.requiredLong("memberUserId");
+                            projectService.removeMember(projectId, userId, memberUserId);
+                            Map<String, Object> result = new LinkedHashMap<>();
+                            result.put("removed", true);
+                            result.put("projectId", projectId);
+                            result.put("memberUserId", memberUserId);
+                            return result;
+                        }
+                ),
+                write(
+                        "taskflow_leave_project",
+                        "Leave project",
+                        "Leave a project the signed-in user belongs to. The project owner cannot leave; they "
+                                + "must transfer or delete the project instead.",
+                        ToolSchemas.object(ToolSchemas.props(
+                                "projectId", ToolSchemas.integer("Project to leave.", 1, Long.MAX_VALUE)
+                        ), List.of("projectId")),
+                        true,
+                        true,
+                        args -> args.requiredLong("projectId"),
+                        (userId, args) -> {
+                            Long projectId = args.requiredLong("projectId");
+                            projectService.leave(projectId, userId);
+                            Map<String, Object> result = new LinkedHashMap<>();
+                            result.put("left", true);
+                            result.put("projectId", projectId);
+                            return result;
+                        }
+                ),
+                write(
+                        "taskflow_add_comment",
+                        "Add comment",
+                        "Add a comment to a task in a project the signed-in user belongs to.",
+                        ToolSchemas.object(ToolSchemas.props(
+                                "taskId", ToolSchemas.integer("Task to comment on.", 1, Long.MAX_VALUE),
+                                "content", ToolSchemas.string("Comment text.", 1, 5000)
+                        ), List.of("taskId", "content")),
+                        false,
+                        false,
+                        args -> {
+                            args.requiredLong("taskId");
+                            args.requiredString("content", 1, 5000);
+                        },
+                        (userId, args) -> {
+                            CommentResponse comment = commentService.create(
+                                    args.requiredLong("taskId"),
+                                    userId,
+                                    new CommentRequest(args.requiredString("content", 1, 5000))
+                            );
+                            Map<String, Object> result = new LinkedHashMap<>();
+                            result.put("created", true);
+                            result.put("comment", comment);
+                            return result;
+                        }
+                ),
+                write(
+                        "taskflow_delete_comment",
+                        "Delete comment",
+                        "Permanently delete a comment. Only the comment author or the project owner can delete "
+                                + "it. This cannot be undone.",
+                        ToolSchemas.object(ToolSchemas.props(
+                                "commentId", ToolSchemas.integer("Comment to delete.", 1, Long.MAX_VALUE)
+                        ), List.of("commentId")),
+                        true,
+                        true,
+                        args -> args.requiredLong("commentId"),
+                        (userId, args) -> {
+                            Long commentId = args.requiredLong("commentId");
+                            commentService.delete(commentId, userId, false);
+                            Map<String, Object> result = new LinkedHashMap<>();
+                            result.put("deleted", true);
+                            result.put("commentId", commentId);
+                            return result;
+                        }
                 )
         );
     }
@@ -333,7 +574,30 @@ public class TaskFlowToolCatalog {
             Map<String, Object> schema,
             McpToolHandler handler
     ) {
-        return new McpTool(name, title, description, schema, true, true, null, handler);
+        return new McpTool(name, title, description, schema, true, true, false, null, handler);
+    }
+
+    private McpTool write(
+            String name,
+            String title,
+            String description,
+            Map<String, Object> schema,
+            boolean idempotent,
+            boolean destructive,
+            Consumer<ToolArgs> validator,
+            McpToolHandler handler
+    ) {
+        return new McpTool(
+                name,
+                title,
+                description,
+                schema,
+                false,
+                idempotent,
+                destructive,
+                validator,
+                handler
+        );
     }
 
     private static void validateCreateTask(ToolArgs args) {
@@ -382,6 +646,53 @@ public class TaskFlowToolCatalog {
         }
         if (!anyField) {
             throw new McpToolInputException("Provide at least one field to update.");
+        }
+    }
+
+    private static void validateCreateProject(ToolArgs args) {
+        args.requiredString("name", 2, 120);
+        args.optionalString("description", 5000);
+        args.optionalEnum("status", ProjectStatus.class);
+        args.optionalDate("startDate");
+        args.optionalDate("dueDate");
+    }
+
+    private static void validateUpdateProject(ToolArgs args) {
+        args.requiredLong("projectId");
+        boolean anyField = false;
+        if (args.has("name")) {
+            args.requiredString("name", 2, 120);
+            anyField = true;
+        }
+        if (args.has("description") || args.hasExplicitNull("description")) {
+            args.optionalString("description", 5000);
+            anyField = true;
+        }
+        if (args.has("status")) {
+            args.optionalEnum("status", ProjectStatus.class);
+            anyField = true;
+        }
+        if (args.hasExplicitNull("status")) {
+            throw new McpToolInputException("'status' cannot be null.");
+        }
+        if (args.has("startDate") || args.hasExplicitNull("startDate")) {
+            args.optionalDate("startDate");
+            anyField = true;
+        }
+        if (args.has("dueDate") || args.hasExplicitNull("dueDate")) {
+            args.optionalDate("dueDate");
+            anyField = true;
+        }
+        if (!anyField) {
+            throw new McpToolInputException("Provide at least one field to update.");
+        }
+    }
+
+    private static void validateAddMember(ToolArgs args) {
+        args.requiredLong("projectId");
+        String email = args.requiredString("email", 3, 255);
+        if (!EMAIL.matcher(email).matches()) {
+            throw new McpToolInputException("'email' must be a valid email address.");
         }
     }
 
@@ -508,6 +819,54 @@ public class TaskFlowToolCatalog {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("updated", true);
         result.put("task", updated);
+        return result;
+    }
+
+    private Map<String, Object> updateProject(Long userId, ToolArgs args) {
+        Long projectId = args.requiredLong("projectId");
+        ProjectResponse current = projectService.get(projectId, userId);
+
+        boolean anyField = false;
+        String name = null;
+        if (args.has("name")) {
+            name = args.requiredString("name", 2, 120);
+            anyField = true;
+        }
+
+        boolean descriptionProvided = args.has("description") || args.hasExplicitNull("description");
+        String description = descriptionProvided ? args.optionalString("description", 5000) : null;
+        anyField |= descriptionProvided;
+
+        ProjectStatus status = null;
+        if (args.has("status")) {
+            status = args.optionalEnum("status", ProjectStatus.class);
+            anyField = true;
+        }
+
+        boolean startProvided = args.has("startDate") || args.hasExplicitNull("startDate");
+        LocalDate startDate = startProvided ? args.optionalDate("startDate") : null;
+        anyField |= startProvided;
+
+        boolean dueProvided = args.has("dueDate") || args.hasExplicitNull("dueDate");
+        LocalDate dueDate = dueProvided ? args.optionalDate("dueDate") : null;
+        anyField |= dueProvided;
+
+        if (!anyField) {
+            throw new McpToolInputException("Provide at least one field to update.");
+        }
+
+        ProjectRequest merged = new ProjectRequest(
+                name != null ? name : current.name(),
+                descriptionProvided ? description : current.description(),
+                startProvided ? startDate : current.startDate(),
+                dueProvided ? dueDate : current.dueDate(),
+                status != null ? status : current.status()
+        );
+        ProjectResponse updated = projectService.update(projectId, userId, merged);
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("updated", true);
+        result.put("project", updated);
         return result;
     }
 
