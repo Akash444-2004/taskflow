@@ -58,22 +58,6 @@ public class MockLlmClient implements LlmClient {
     private static final Pattern PROJECT_NAME_CHANGE = Pattern.compile(
             "\\bname\\s*(?:to|:)\\s*(.+)$",
             Pattern.CASE_INSENSITIVE);
-    private static final Pattern TASK_RENAME = Pattern.compile(
-            "\\b(?:rename|retitle)\\s+task\\s*#?\\d+\\s+to\\s+(.+)$",
-            Pattern.CASE_INSENSITIVE);
-    private static final Pattern TASK_TITLE_CHANGE = Pattern.compile(
-            "\\btitle\\s*(?:to|:)\\s*(.+)$",
-            Pattern.CASE_INSENSITIVE);
-    private static final Pattern TASK_DESCRIPTION = Pattern.compile(
-            "\\bdescription\\s*(?:to|:)\\s*[\"']([^\"']+)[\"']",
-            Pattern.CASE_INSENSITIVE);
-    private static final Pattern TASK_DESCRIPTION_RAW = Pattern.compile(
-            "\\bdescription\\s*(?:to|:)\\s*(.+)$",
-            Pattern.CASE_INSENSITIVE);
-    private static final Pattern ASSIGNEE_ID = Pattern.compile(
-            "\\b(?:assign(?:ed)?|move)\\b.*?\\bto\\s+(?:user\\s*#?|#)?(\\d+)\\b",
-            Pattern.CASE_INSENSITIVE);
-
     private static final String HELP = """
             I'm Ben, TaskFlow's agentic assistant. I can use TaskFlow's MCP tools for you, for example:
             - "What's overdue?"

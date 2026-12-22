@@ -4,7 +4,6 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.UUID;
 
 import org.springframework.data.domain.PageRequest;
@@ -22,7 +21,6 @@ import com.taskflow.enums.PendingActionStatus;
 import com.taskflow.exception.ApiException;
 import com.taskflow.exception.BadRequestException;
 import com.taskflow.exception.NotFoundException;
-import com.taskflow.mcp.McpTool;
 import com.taskflow.repository.AssistantConversationRepository;
 import com.taskflow.repository.AssistantMessageRepository;
 import com.taskflow.repository.AssistantPendingActionRepository;
@@ -30,7 +28,6 @@ import com.taskflow.repository.UserRepository;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.node.ObjectNode;
 
 /**
  * Owns Ben conversation history and server-side approvals.

@@ -10,6 +10,7 @@ export default function BenLogo({ className }) {
     <svg
       viewBox="0 0 64 64"
       aria-hidden="true"
+      focusable="false"
       className={cn("h-8 w-8 shrink-0", className)}
       fill="none"
     >
