@@ -72,10 +72,11 @@ app:
     refresh-name: ${REFRESH_COOKIE_NAME:taskflow_refresh}
     refresh-path: ${REFRESH_COOKIE_PATH:/api/auth}
   ai:
-    # OpenAI-compatible provider by default. Set AI_PROVIDER=mock for the
-    # offline rule-based demo; set AI_BASE_URL to use Groq, OpenRouter, Ollama,
-    # vLLM or any other chat-completions endpoint.
-    provider: ${AI_PROVIDER:openai}
+    # OpenAI-compatible provider when AI_API_KEY is set; otherwise falls back
+    # to the offline rule-based demo. Set AI_PROVIDER=mock to force the demo,
+    # AI_PROVIDER=openai to require a key (503 if missing), and AI_BASE_URL to
+    # use Groq, OpenRouter, Ollama, vLLM or any other chat-completions endpoint.
+    provider: ${AI_PROVIDER:auto}
     api-key: ${AI_API_KEY:}
     base-url: ${AI_BASE_URL:https://api.openai.com/v1}
     model: ${AI_MODEL:gpt-4o-mini}
