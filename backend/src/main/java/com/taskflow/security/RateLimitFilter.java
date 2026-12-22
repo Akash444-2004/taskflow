@@ -22,7 +22,6 @@ import com.taskflow.exception.ApiErrorResponse;
 import io.github.bucket4j.Bandwidth;
 import io.github.bucket4j.Bucket;
 import io.github.bucket4j.ConsumptionProbe;
-import io.github.bucket4j.Refill;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -125,10 +124,10 @@ public class RateLimitFilter extends OncePerRequestFilter {
 
         ClientBucket entry = buckets.computeIfAbsent(key, ignored -> new ClientBucket(
                 Bucket.builder()
-                        .addLimit(Bandwidth.classic(
-                                rule.perMinute(),
-                                Refill.greedy(rule.perMinute(), Duration.ofMinutes(1))
-                        ))
+                        .addLimit(Bandwidth.builder()
+                                .capacity(rule.perMinute())
+                                .refillGreedy(rule.perMinute(), Duration.ofMinutes(1))
+                                .build())
                         .build()
         ));
         entry.lastSeen.set(now);

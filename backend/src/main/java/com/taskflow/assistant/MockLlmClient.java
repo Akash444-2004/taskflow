@@ -584,8 +584,8 @@ public class MockLlmClient implements LlmClient {
 
     /**
      * TaskFlow only allows one-step transitions. If the requested status is
-     * two steps away (TODO to COMPLETED or COMPLETED to TODO), propose the
-     * intermediate IN_PROGRESS step instead.
+     * two steps away (initial status to completed, or completed back to the
+     * initial status), propose the intermediate IN_PROGRESS step instead.
      */
     private static String nextStatus(String current, String target) {
         if (current == null || current.isBlank()) {

@@ -236,7 +236,7 @@ class AssistantIntegrationTest {
                 tasksResult.getResponse().getContentAsString(), "$.content[0].id")).longValue();
 
         // TaskFlow only allows one-step transitions, so the first proposal for a
-        // TODO task is IN_PROGRESS rather than COMPLETED.
+        // task in its initial status is IN_PROGRESS rather than COMPLETED.
         JsonNode firstProposal = send(owner, conversationId, "Mark task " + taskId + " as completed");
         JsonNode firstPending = firstProposal.path("pendingAction");
         assertThat(firstPending.path("tool").asString()).isEqualTo("taskflow_update_task");
@@ -707,7 +707,7 @@ class AssistantIntegrationTest {
     void approvalStillEnforcesTaskFlowRoleRules() throws Exception {
         String owner = register("Role Owner", "copilot-role-owner@example.com");
         String member = register("Role Member", "copilot-role-member@example.com");
-        String outsider = register("Role Outsider", "copilot-role-outsider@example.com");
+        register("Role Outsider", "copilot-role-outsider@example.com");
         long outsiderId = userId("copilot-role-outsider@example.com");
         long projectId = createProject(owner, "Role Guard");
         addMemberREST(owner, projectId, "copilot-role-member@example.com");
