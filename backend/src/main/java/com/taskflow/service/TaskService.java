@@ -63,6 +63,20 @@ public class TaskService {
             String search,
             Pageable pageable
     ) {
+        return list(projectId, userId, status, priority, assigneeId, search, false, pageable);
+    }
+
+    @Transactional(readOnly = true)
+    public PageResponse<TaskResponse> list(
+            Long projectId,
+            Long userId,
+            TaskStatus status,
+            TaskPriority priority,
+            Long assigneeId,
+            String search,
+            boolean openOnly,
+            Pageable pageable
+    ) {
         Project project = projectAccessService.requireMember(projectId, userId);
 
         Page<Task> page = taskRepository.search(
@@ -70,6 +84,8 @@ public class TaskService {
                 status,
                 priority,
                 assigneeId,
+                openOnly,
+                TaskStatus.COMPLETED,
                 normalizePattern(search),
                 sanitize(pageable)
         );
@@ -194,26 +210,18 @@ public class TaskService {
             return null;
         }
 
-        User assignee = userRepository.findById(assigneeId)
-                .orElseThrow(() -> new NotFoundException(
-                        "ASSIGNEE_NOT_FOUND",
-                        "Assigned user not found."
-                ));
+        User assignee = userRepository.findById(assigneeId).orElse(null);
 
-        if (!assignee.isEnabled()) {
+        boolean isProjectMember = assignee != null
+                && (ProjectAccessService.isOwner(project, assigneeId)
+                        || projectMemberRepository.existsByProjectIdAndUserId(project.getId(), assigneeId));
+
+        // Do not distinguish a missing account from a disabled account or a
+        // non-member: all three are simply not eligible assignees.
+        if (assignee == null || !assignee.isEnabled() || !isProjectMember) {
             throw new BadRequestException(
-                    "ASSIGNEE_DISABLED",
-                    "Tasks cannot be assigned to a disabled account."
-            );
-        }
-
-        boolean isProjectMember = ProjectAccessService.isOwner(project, assigneeId)
-                || projectMemberRepository.existsByProjectIdAndUserId(project.getId(), assigneeId);
-
-        if (!isProjectMember) {
-            throw new BadRequestException(
-                    "ASSIGNEE_NOT_MEMBER",
-                    "Tasks can only be assigned to project members."
+                    "ASSIGNEE_NOT_ALLOWED",
+                    "Tasks can only be assigned to active project members."
             );
         }
 

@@ -13,8 +13,8 @@ TaskFlow is a project and task manager for small teams. You create a project, ad
 - Tasks with a board and list view, priorities, assignees, due dates, search and filters.
 - Comments on tasks, plus a dashboard with counts, a status chart and upcoming work.
 - An admin area for searching accounts and enabling or disabling them.
-- **Ben**: an in-app agentic assistant with a green hourglass logo, persistent per-user chat history and server-tracked approvals for every change.
-- **TaskFlow MCP server**: a Model Context Protocol endpoint exposing permission-aware read and write tools for tasks, projects, members and comments to any MCP client.
+- **Ben**: an in-app agentic assistant with an original green/black alien-tech watch logo (Omnitrix-inspired, not a direct copy), persistent per-user chat history and server-tracked approvals for every change.
+- **TaskFlow MCP server**: a Model Context Protocol endpoint exposing permission-aware tools for tasks, projects, members, comments, reports and bulk actions to any MCP client.
 - Light and dark themes, keyboard-friendly dialogs and a `Ctrl/Cmd + K` command palette.
 
 ## Stack
@@ -94,9 +94,11 @@ Ben works with no API key by default: when `AI_API_KEY` is empty, `AI_PROVIDER=a
 
 ### MCP server
 
-`POST /mcp` implements the MCP **Streamable HTTP** transport with stateless JSON-RPC 2.0 (JSON responses, no SSE stream). It supports the `initialize`, `ping`, `tools/list`, `tools/call` and `notifications/*` methods and negotiates protocol version `2025-06-18` (also accepting `2025-03-26` and `2024-11-05`). Batches are supported, and notifications return `202` with an empty body.
+`POST /mcp` implements the MCP **Streamable HTTP** transport with stateless JSON-RPC 2.0 (JSON responses, no SSE stream). It supports the `initialize`, `ping`, `tools/list`, `tools/call` and `notifications/*` methods and negotiates protocol version `2025-06-18` (also accepting `2025-03-26` and `2024-11-05`). Batches are supported up to 20 JSON-RPC messages per request, and notifications return `202` with an empty body.
 
 Every request is authenticated with the same TaskFlow bearer access token as the REST API (`Authorization: Bearer <accessToken>`). Requests without a valid token receive `401`, and the endpoint is covered by the same rate limiter as `/api/`. Each tool call runs as the signed-in user, so project membership, owner-only rules, validation and task status-transition rules are enforced by the existing TaskFlow services — the tool layer never touches the database directly.
+
+To prevent an external MCP client from bypassing Ben's approval step, **write tools are disabled on `/mcp` by default** (`MCP_ALLOW_WRITES=false`). Read tools always work, and Ben in the app is unaffected because it uses the same tool catalog with server-owned approvals. Set `MCP_ALLOW_WRITES=true` only for a trusted MCP client that collects its own user confirmation; write tools then execute immediately when called.
 
 Available tools:
 
@@ -111,10 +113,15 @@ Available tools:
 | `taskflow_my_tasks` | read | Tasks assigned to the signed-in user |
 | `taskflow_overdue_tasks` | read | Unfinished tasks past their due date |
 | `taskflow_dashboard` | read | Dashboard counts, status breakdown and upcoming tasks |
+| `taskflow_activity_report` | read | Activity report for the user across accessible projects, optionally for a date range (uses created/updated timestamps) |
+| `taskflow_team_ranking` | read | Team ranking across accessible projects by completed and open task counts and role |
 | `taskflow_get_task` | read | One task with its project and assignee |
 | `taskflow_list_comments` | read | Comments on a task, oldest first |
 | `taskflow_create_task` | write | Create a task in a project the user belongs to |
 | `taskflow_update_task` | write | Update a task's title, description, status, priority, assignee or dates |
+| `taskflow_bulk_create_tasks` | write | Atomically create 1–20 tasks in one project the user belongs to |
+| `taskflow_bulk_update_tasks` | write | Atomically apply the same status, priority, assignee or due date change to 1–50 tasks |
+| `taskflow_bulk_delete_tasks` | write (destructive) | Atomically delete 1–50 tasks the user is allowed to delete |
 | `taskflow_delete_task` | write (destructive) | Delete a task the user created or that belongs to a project the user owns |
 | `taskflow_create_project` | write | Create a project owned by the signed-in user |
 | `taskflow_update_project` | write | Update a project the user owns |
@@ -145,12 +152,16 @@ To connect an MCP client, get an access token from `POST /api/auth/login` and po
 
 ### Ben
 
-Open **Ben** in the sidebar (route `/assistant`) and ask about your work or request a change. Ben has the green/black hourglass logo in the navigation, chat header, assistant avatars and empty state. Conversations, messages, pending proposals and approval audit records are stored in PostgreSQL per user; the UI restores the last active conversation after navigation or refresh and remembers its id in `localStorage` (`taskflow.ben.activeConversation`).
+Open **Ben** in the sidebar (route `/assistant`) and ask about your work or request a change. Ben has an original green/black alien-tech watch logo with a circular dial and hourglass core (Omnitrix-inspired, not a direct copy) in the navigation, chat header, assistant avatars and empty state. Conversations, messages, pending proposals and approval audit records are stored in PostgreSQL per user; the UI restores the last active conversation after navigation or refresh and remembers its id in `localStorage` (`taskflow.ben.activeConversation`).
+
+Ben handles every role-permitted TaskFlow action for the signed-in user: tasks, projects, members, comments, dashboard, activity reports, team rankings, bulk create/update/delete, and multi-step requests. It never changes admin accounts or passwords, and comment editing is not available because TaskFlow has no such feature.
 
 The agent has no database access and no TaskFlow business logic of its own: it is only an LLM loop calling the same `McpToolService` tools exposed over `/mcp` for that user.
 
 - **Read tools** run automatically while the model works on an answer, and each response includes a `tools` trace of what ran.
-- **Write tools** (all task, project, member and comment mutations) are never executed during the model loop. The backend validates the proposed arguments, stores the proposal on the server and returns a `pendingAction` handle (`id`, `tool`, `args`, `title`, `summary`). Nothing is modified until the user clicks **Approve**.
+- **Write tools** (all task, project, member and comment mutations, including bulk create/update/delete) are never executed during the model loop. The backend validates the proposed arguments, stores the proposal on the server and returns a `pendingAction` handle (`id`, `tool`, `args`, `title`, `summary`, `details`). Every approval card shows the exact affected items and the change to be made in `details` (for example each task that will move to `IN_PROGRESS` or be deleted). Nothing is modified until the user clicks **Approve**. Ben allows at most one pending write proposal per turn; further write requests are refused rather than partially applied.
+- **Scope and bulk safety**: phrases like "all completed tasks" default to every project the user can access, and the preview lists each affected task before approval. Bulk operations run in one transaction and roll back completely if any item fails; limits are 20 tasks for bulk create and 50 task ids for bulk update or delete, and duplicate ids are rejected.
+- **Reports and rankings**: activity reports and team rankings only cover projects the user can access. TaskFlow does not store a completion timestamp or a composite ranking score, so the reports never invent one: activity uses created/updated timestamps and dates, and states that completion counts are estimated from current status; rankings report raw completed/open counts and role, ordered by completed tasks, then fewer open tasks, then name.
 - **Approval** uses the server-owned proposal ids: `POST /api/assistant/conversations/{conversationId}/actions/{actionId}/confirm` claims the exact stored arguments once and runs them as the signed-in user, so a forged or replayed confirmation cannot bypass permissions or status rules. Proposals expire after `ASSISTANT_PENDING_TTL` (15 minutes by default), are single-use, and a new proposal supersedes the previous pending one. **Cancel** marks the proposal cancelled via `POST /api/assistant/conversations/{conversationId}/actions/{actionId}/cancel`. A rejected approval returns an HTTP error and the UI keeps the proposal open.
 - **Conversations** are private to their owner: `GET /api/assistant/conversations` lists them, `POST /api/assistant/conversations` creates one, `GET`, `PATCH` and `DELETE /api/assistant/conversations/{conversationId}` read, rename and delete one, and `POST /api/assistant/conversations/{conversationId}/messages` sends `{ "content": "..." }`. Attempts to read or change another user's conversation return `404`. Limits come from `ASSISTANT_CHAT_PER_MINUTE` and `ASSISTANT_MAX_CONVERSATIONS`.
 - The original stateless `POST /api/assistant/chat` endpoint remains for compatibility. It still persists a conversation and only approves exact arguments that match a server-owned pending proposal; it ignores chat history when a confirmation is supplied.
@@ -170,6 +181,9 @@ The agent talks to any OpenAI-compatible `/chat/completions` endpoint. Set these
 | `ASSISTANT_PENDING_TTL` | `PT15M` | How long a server-owned approval proposal stays valid (1 minute to 24 hours) |
 | `ASSISTANT_CHAT_PER_MINUTE` | `30` | Per-user Ben message limit per minute |
 | `ASSISTANT_MAX_CONVERSATIONS` | `50` | Maximum stored conversations per user |
+| `MCP_ALLOW_WRITES` | `false` | Allow write tools on `/mcp` for trusted external MCP clients; Ben in the app always uses approvals regardless |
+
+Changing a password invalidates existing access tokens as well as refresh tokens.
 
 The MCP endpoint and all normal TaskFlow features work with or without an AI provider. The backend tests run with `AI_PROVIDER=mock`, so they need no key or network access.
 

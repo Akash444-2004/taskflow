@@ -37,6 +37,7 @@ public class JwtService {
                 .claim("email", user.getEmail())
                 .claim("role", user.getRole().name())
                 .claim("name", user.getFullName())
+                .claim("ver", user.getTokenVersion())
                 .build();
 
         JwsHeader.Builder headerBuilder = JwsHeader.with(MacAlgorithm.HS512);

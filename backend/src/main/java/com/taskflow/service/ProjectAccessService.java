@@ -6,7 +6,6 @@ import org.springframework.transaction.annotation.Transactional;
 import com.taskflow.entity.Project;
 import com.taskflow.enums.ProjectRole;
 import com.taskflow.exception.ForbiddenException;
-import com.taskflow.exception.NotFoundException;
 import com.taskflow.repository.ProjectMemberRepository;
 import com.taskflow.repository.ProjectRepository;
 
@@ -26,20 +25,20 @@ public class ProjectAccessService {
 
     @Transactional(readOnly = true)
     public Project requireMember(Long projectId, Long userId) {
-        Project project = findProject(projectId);
+        Project project = projectRepository.findById(projectId)
+                .orElseThrow(ProjectAccessService::accessDenied);
         if (!isOwner(project, userId)
                 && !projectMemberRepository.existsByProjectIdAndUserId(projectId, userId)) {
-            throw new ForbiddenException(
-                    "PROJECT_ACCESS_DENIED",
-                    "You do not have access to this project."
-            );
+            throw accessDenied();
         }
         return project;
     }
 
     @Transactional(readOnly = true)
     public Project requireOwner(Long projectId, Long userId) {
-        Project project = findProject(projectId);
+        // Behave the same for missing projects and projects the user cannot
+        // access so an outsider cannot probe which project ids exist.
+        Project project = requireMember(projectId, userId);
         if (!isOwner(project, userId)) {
             throw new ForbiddenException(
                     "PROJECT_OWNER_REQUIRED",
@@ -47,6 +46,13 @@ public class ProjectAccessService {
             );
         }
         return project;
+    }
+
+    private static ForbiddenException accessDenied() {
+        return new ForbiddenException(
+                "PROJECT_ACCESS_DENIED",
+                "You do not have access to this project."
+        );
     }
 
     public ProjectRole roleFor(Project project, Long userId) {
@@ -60,13 +66,5 @@ public class ProjectAccessService {
 
     public static boolean isOwner(Project project, Long userId) {
         return project.getOwner().getId().equals(userId);
-    }
-
-    private Project findProject(Long projectId) {
-        return projectRepository.findById(projectId)
-                .orElseThrow(() -> new NotFoundException(
-                        "PROJECT_NOT_FOUND",
-                        "Project not found."
-                ));
     }
 }

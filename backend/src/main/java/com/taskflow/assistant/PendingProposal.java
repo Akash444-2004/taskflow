@@ -1,5 +1,7 @@
 package com.taskflow.assistant;
 
+import java.util.List;
+
 import com.taskflow.mcp.McpTool;
 
 import tools.jackson.databind.node.ObjectNode;
@@ -9,6 +11,11 @@ public record PendingProposal(
         McpTool tool,
         ObjectNode args,
         String title,
-        String summary
+        String summary,
+        List<String> details
 ) {
+
+    public PendingProposal {
+        details = details == null ? List.of() : List.copyOf(details);
+    }
 }

@@ -14,6 +14,6 @@ public record RateLimitProperties(
         @DefaultValue("10") int loginPerMinute,
         @DefaultValue("3") int registerPerMinute,
         @DefaultValue("5") int passwordChangePerMinute,
-        @DefaultValue("true") boolean trustForwardedFor
+        @DefaultValue("false") boolean trustForwardedFor
 ) {
 }

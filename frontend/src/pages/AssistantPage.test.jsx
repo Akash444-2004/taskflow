@@ -294,6 +294,32 @@ describe("AssistantPage (Ben)", () => {
     expect(within(history).queryByText("Second chat")).not.toBeInTheDocument();
   });
 
+  it("renders the server-provided affected items on an approval card", async () => {
+    listConversations.mockResolvedValue([summary("c7", "Complete many tasks")]);
+    getConversation.mockResolvedValue(
+      detail("c7", "Complete many tasks", [userMessage("m1", "Move all completed tasks to in progress")], {
+        id: "action-5",
+        tool: "taskflow_bulk_update_tasks",
+        args: { taskIds: [11, 12], status: "IN_PROGRESS" },
+        title: "Bulk update tasks",
+        summary: "Update 2 tasks — status: IN_PROGRESS.",
+        details: ["Task #11; Status: IN_PROGRESS", "Task #12; Status: IN_PROGRESS"],
+        destructive: false,
+        expiresAt: "2026-12-20T10:20:00Z"
+      })
+    );
+
+    renderPage();
+
+    const card = await screen.findByRole("group", { name: /proposed change/i });
+    expect(card).toHaveTextContent("Update 2 tasks");
+    const details = within(card).getByRole("list", {
+      name: /affected items and changes/i
+    });
+    expect(details).toHaveTextContent("Task #11; Status: IN_PROGRESS");
+    expect(details).toHaveTextContent("Task #12; Status: IN_PROGRESS");
+  });
+
   it("marks destructive proposals clearly before approval", async () => {
     listConversations.mockResolvedValue([summary("c6", "Delete task")]);
     getConversation.mockResolvedValue(

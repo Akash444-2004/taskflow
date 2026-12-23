@@ -24,6 +24,9 @@ app:
   # dedicated unit tests in RateLimitFilterTest.
   rate-limit:
     enabled: false
+  # The MCP integration tests exercise the full write tool catalog directly.
+  mcp:
+    allow-writes: true
   # Tests run the Copilot agent against the deterministic offline provider.
   ai:
     provider: mock

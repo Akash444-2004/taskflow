@@ -86,7 +86,7 @@ class McpIntegrationTest {
         assertThat(list.path("id").asString()).isEqualTo("list-1");
         JsonNode tools = list.path("result").path("tools");
         assertThat(tools.isArray()).isTrue();
-        assertThat(tools.size()).isEqualTo(22);
+        assertThat(tools.size()).isEqualTo(27);
 
         Map<String, JsonNode> byName = new LinkedHashMap<>();
         for (JsonNode tool : tools) {
@@ -102,10 +102,15 @@ class McpIntegrationTest {
                 "taskflow_my_tasks",
                 "taskflow_overdue_tasks",
                 "taskflow_dashboard",
+                "taskflow_activity_report",
+                "taskflow_team_ranking",
                 "taskflow_get_task",
                 "taskflow_list_comments",
                 "taskflow_create_task",
                 "taskflow_update_task",
+                "taskflow_bulk_create_tasks",
+                "taskflow_bulk_update_tasks",
+                "taskflow_bulk_delete_tasks",
                 "taskflow_delete_task",
                 "taskflow_create_project",
                 "taskflow_update_project",
@@ -137,8 +142,24 @@ class McpIntegrationTest {
         assertThat(updateTool.path("annotations").path("destructiveHint").asBoolean()).isFalse();
         assertThat(updateTool.path("annotations").path("idempotentHint").asBoolean()).isTrue();
 
+        for (String readOnly : new String[] {
+                "taskflow_activity_report",
+                "taskflow_team_ranking"
+        }) {
+            JsonNode tool = byName.get(readOnly);
+            assertThat(tool.path("annotations").path("readOnlyHint").asBoolean()).isTrue();
+            assertThat(tool.path("annotations").path("destructiveHint").asBoolean()).isFalse();
+        }
+
+        JsonNode bulkDeleteTool = byName.get("taskflow_bulk_delete_tasks");
+        assertThat(bulkDeleteTool.path("annotations").path("readOnlyHint").asBoolean()).isFalse();
+        assertThat(bulkDeleteTool.path("annotations").path("destructiveHint").asBoolean()).isTrue();
+        assertThat(bulkDeleteTool.path("inputSchema").path("required").toString())
+                .contains("taskIds");
+
         for (String destructive : new String[] {
                 "taskflow_delete_task",
+                "taskflow_bulk_delete_tasks",
                 "taskflow_delete_project",
                 "taskflow_remove_project_member",
                 "taskflow_leave_project",
@@ -346,6 +367,21 @@ class McpIntegrationTest {
         assertThat(responses.size()).isEqualTo(2);
         assertThat(responses.get(0).path("id").asInt()).isEqualTo(10);
         assertThat(responses.get(1).path("id").asInt()).isEqualTo(11);
+
+        // Oversized batches are rejected before any item runs.
+        java.util.List<Map<String, Object>> tooMany = new java.util.ArrayList<>();
+        for (int i = 0; i < 21; i++) {
+            tooMany.add(Map.of("jsonrpc", "2.0", "id", 100 + i, "method", "ping"));
+        }
+        mockMvc.perform(post("/mcp")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(owner))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(tooMany)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.code").value(-32600))
+                .andExpect(jsonPath("$.error.message").value(
+                        org.hamcrest.Matchers.containsString("batch too large")
+                ));
     }
 
     @Test

@@ -2,7 +2,9 @@ package com.taskflow.mcp;
 
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.stream.Collectors;
 
 import tools.jackson.databind.JsonNode;
@@ -121,6 +123,13 @@ public final class ToolArgs {
         }
     }
 
+    public LocalDate requiredDate(String name) {
+        if (optionalDate(name) == null) {
+            throw invalid("'" + name + "' is required.");
+        }
+        return optionalDate(name);
+    }
+
     public <E extends Enum<E>> E optionalEnum(String name, Class<E> type) {
         String value = optionalString(name);
         if (value == null) {
@@ -134,6 +143,39 @@ public final class ToolArgs {
                     .collect(Collectors.joining(", "));
             throw invalid("'" + name + "' must be one of: " + allowed + ".");
         }
+    }
+
+    public JsonNode requiredArray(String name, int minItems, int maxItems) {
+        JsonNode value = node.get(name);
+        if (value == null || value.isNull()) {
+            throw invalid("'" + name + "' is required.");
+        }
+        if (!value.isArray()) {
+            throw invalid("'" + name + "' must be an array.");
+        }
+        if (value.size() < minItems || value.size() > maxItems) {
+            throw invalid("'" + name + "' must contain between " + minItems + " and "
+                    + maxItems + " items.");
+        }
+        return value;
+    }
+
+    public List<Long> requiredLongArray(String name, int minItems, int maxItems) {
+        JsonNode array = requiredArray(name, minItems, maxItems);
+        List<Long> values = new ArrayList<>();
+        int index = 0;
+        for (JsonNode item : array) {
+            index++;
+            if (!item.isIntegralNumber()) {
+                throw invalid("'" + name + "' item " + index + " must be an integer.");
+            }
+            long value = item.longValue();
+            if (value < 1) {
+                throw invalid("'" + name + "' item " + index + " must be a positive id.");
+            }
+            values.add(value);
+        }
+        return values;
     }
 
     private McpToolInputException invalid(String message) {

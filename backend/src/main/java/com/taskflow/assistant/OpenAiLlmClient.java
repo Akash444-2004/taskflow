@@ -29,7 +29,6 @@ public class OpenAiLlmClient implements LlmClient {
 
     private static final Logger log = LoggerFactory.getLogger(OpenAiLlmClient.class);
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(60);
-    private static final int LOG_BODY_LIMIT = 500;
 
     private final AiProperties properties;
     private final ObjectMapper objectMapper;
@@ -94,8 +93,9 @@ public class OpenAiLlmClient implements LlmClient {
         }
 
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
-            log.warn("AI provider returned HTTP {}: {}",
-                    response.statusCode(), truncate(response.body(), LOG_BODY_LIMIT));
+            // Do not log the provider response body: it can echo prompt or
+            // TaskFlow data. The status code is enough for diagnostics.
+            log.warn("AI provider returned HTTP {}", response.statusCode());
             throw new AiProviderException();
         }
 
@@ -206,12 +206,5 @@ public class OpenAiLlmClient implements LlmClient {
         }
 
         return new LlmResponse(content, toolCalls);
-    }
-
-    private static String truncate(String value, int maxLength) {
-        if (value == null) {
-            return "";
-        }
-        return value.length() <= maxLength ? value : value.substring(0, maxLength) + "...";
     }
 }

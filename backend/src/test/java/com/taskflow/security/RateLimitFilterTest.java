@@ -71,6 +71,29 @@ class RateLimitFilterTest {
     }
 
     @Test
+    void ignoresSpoofedLeftMostForwardedForEntries() throws Exception {
+        RateLimitFilter filter = new RateLimitFilter(properties(1), objectMapper);
+
+        MockHttpServletResponse first = new MockHttpServletResponse();
+        filter.doFilter(
+                request("POST", "/api/auth/login", "198.51.100.1, 203.0.113.7"),
+                first,
+                (req, res) -> { }
+        );
+        assertThat(first.getStatus()).isEqualTo(200);
+
+        // A different spoofed left-most value must not create a fresh bucket:
+        // the right-most hop is the address observed by the trusted proxy.
+        MockHttpServletResponse second = new MockHttpServletResponse();
+        filter.doFilter(
+                request("POST", "/api/auth/login", "198.51.100.2, 203.0.113.7"),
+                second,
+                (req, res) -> { }
+        );
+        assertThat(second.getStatus()).isEqualTo(429);
+    }
+
+    @Test
     void leavesNonApiTrafficAndPreflightRequestsAlone() throws Exception {
         RateLimitFilter filter = new RateLimitFilter(properties(1), objectMapper);
 

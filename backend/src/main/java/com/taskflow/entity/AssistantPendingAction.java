@@ -58,6 +58,9 @@ public class AssistantPendingAction {
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
+    @Column(name = "details_json", nullable = false, columnDefinition = "TEXT")
+    private String detailsJson = "[]";
+
     @Column(name = "expires_at", nullable = false)
     private Instant expiresAt;
 
@@ -134,6 +137,14 @@ public class AssistantPendingAction {
 
     public Instant getCreatedAt() {
         return createdAt;
+    }
+
+    public String getDetailsJson() {
+        return detailsJson;
+    }
+
+    public void setDetailsJson(String detailsJson) {
+        this.detailsJson = detailsJson == null ? "[]" : detailsJson;
     }
 
     public Instant getExpiresAt() {

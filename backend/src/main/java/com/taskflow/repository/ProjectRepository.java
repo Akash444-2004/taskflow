@@ -1,5 +1,6 @@
 package com.taskflow.repository;
 
+import java.util.List;
 import java.util.Optional;
 
 import org.springframework.data.domain.Page;
@@ -13,6 +14,20 @@ import com.taskflow.entity.Project;
 import com.taskflow.enums.ProjectStatus;
 
 public interface ProjectRepository extends JpaRepository<Project, Long> {
+
+    @EntityGraph(attributePaths = "owner")
+    @Query("""
+            select p
+            from Project p
+            where p.owner.id = :userId
+               or exists (
+                    select 1
+                    from ProjectMember pm
+                    where pm.project.id = p.id
+                      and pm.user.id = :userId
+               )
+            """)
+    List<Project> findAllAccessibleByUserId(@Param("userId") Long userId);
 
     @EntityGraph(attributePaths = "owner")
     @Query("""
@@ -58,6 +73,10 @@ public interface ProjectRepository extends JpaRepository<Project, Long> {
     );
 
     Optional<Project> findByIdAndOwnerId(Long projectId, Long ownerId);
+
+    @EntityGraph(attributePaths = "owner")
+    @Query("select p from Project p where p.id = :projectId")
+    Optional<Project> findDetailedById(@Param("projectId") Long projectId);
 
     boolean existsByIdAndOwnerId(Long projectId, Long ownerId);
 

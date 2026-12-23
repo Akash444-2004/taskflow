@@ -28,6 +28,8 @@ import tools.jackson.databind.node.ObjectNode;
 @RestController
 public class McpController {
 
+    private static final int MAX_BATCH_ITEMS = 20;
+
     private final McpProtocolHandler protocolHandler;
     private final ObjectMapper objectMapper;
 
@@ -61,6 +63,12 @@ public class McpController {
         if (root.isArray()) {
             if (root.isEmpty()) {
                 return badRequest(protocolHandler.invalidRequest(null, "Invalid Request: empty batch."));
+            }
+            if (root.size() > MAX_BATCH_ITEMS) {
+                return badRequest(protocolHandler.invalidRequest(
+                        null,
+                        "Invalid Request: batch too large (at most " + MAX_BATCH_ITEMS + " items)."
+                ));
             }
             ArrayNode responses = objectMapper.createArrayNode();
             for (JsonNode item : root) {

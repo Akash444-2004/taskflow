@@ -264,8 +264,8 @@ class ProjectIntegrationTest {
 
         mockMvc.perform(get("/api/projects/{id}", projectId)
                         .header(HttpHeaders.AUTHORIZATION, bearer(ownerToken)))
-                .andExpect(status().isNotFound())
-                .andExpect(jsonPath("$.code").value("PROJECT_NOT_FOUND"));
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("PROJECT_ACCESS_DENIED"));
     }
 
     private long createProject(String token, String name) throws Exception {

@@ -115,7 +115,7 @@ class TaskIntegrationTest {
                                 "assignedToId", outsiderId
                         ))))
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.code").value("ASSIGNEE_NOT_MEMBER"));
+                .andExpect(jsonPath("$.code").value("ASSIGNEE_NOT_ALLOWED"));
 
         mockMvc.perform(post("/api/projects/{id}/tasks", projectId)
                         .header(HttpHeaders.AUTHORIZATION, bearer(ownerToken))

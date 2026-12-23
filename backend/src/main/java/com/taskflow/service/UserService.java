@@ -64,6 +64,7 @@ public class UserService {
         }
 
         user.setPasswordHash(passwordEncoder.encode(request.newPassword()));
+        user.incrementTokenVersion();
         refreshTokenService.revokeAllForUser(userId);
     }
 

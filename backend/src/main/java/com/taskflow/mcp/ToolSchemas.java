@@ -65,6 +65,21 @@ final class ToolSchemas {
         return schema;
     }
 
+    static Map<String, Object> array(
+            Map<String, Object> items,
+            String description,
+            int minItems,
+            int maxItems
+    ) {
+        Map<String, Object> schema = new LinkedHashMap<>();
+        schema.put("type", "array");
+        schema.put("description", description);
+        schema.put("items", items);
+        schema.put("minItems", minItems);
+        schema.put("maxItems", maxItems);
+        return schema;
+    }
+
     static Map<String, Object> nullable(Map<String, Object> schema) {
         Map<String, Object> copy = new LinkedHashMap<>(schema);
         List<Object> types = new ArrayList<>();

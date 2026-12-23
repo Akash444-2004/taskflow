@@ -27,6 +27,10 @@ public interface TaskRepository extends JpaRepository<Task, Long> {
     @EntityGraph(attributePaths = { "project", "assignedTo", "createdBy" })
     Optional<Task> findByIdAndProjectId(Long taskId, Long projectId);
 
+    @EntityGraph(attributePaths = { "project", "assignedTo", "createdBy" })
+    @Query("select t from Task t where t.project.id in :projectIds")
+    List<Task> findAllDetailedByProjectIds(@Param("projectIds") Collection<Long> projectIds);
+
     @EntityGraph(attributePaths = { "project", "project.owner", "assignedTo", "createdBy" })
     @Query("select t from Task t where t.id = :taskId")
     Optional<Task> findDetailedById(@Param("taskId") Long taskId);
@@ -39,6 +43,7 @@ public interface TaskRepository extends JpaRepository<Task, Long> {
               and (:status is null or t.status = :status)
               and (:priority is null or t.priority = :priority)
               and (:assigneeId is null or t.assignedTo.id = :assigneeId)
+              and (:openOnly = false or t.status <> :completed)
               and (
                     :pattern is null
                     or lower(t.title) like :pattern
@@ -50,6 +55,8 @@ public interface TaskRepository extends JpaRepository<Task, Long> {
             @Param("status") TaskStatus status,
             @Param("priority") TaskPriority priority,
             @Param("assigneeId") Long assigneeId,
+            @Param("openOnly") boolean openOnly,
+            @Param("completed") TaskStatus completed,
             @Param("pattern") String pattern,
             Pageable pageable
     );

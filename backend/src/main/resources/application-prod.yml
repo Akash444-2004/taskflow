@@ -6,6 +6,10 @@ server:
   forward-headers-strategy: framework
 
 app:
+  rate-limit:
+    # Enable behind a trusted reverse proxy (such as Render) that overwrites or
+    # appends X-Forwarded-For. The limiter uses the right-most valid hop.
+    trust-forwarded-for: ${RATE_LIMIT_TRUST_FORWARDED_FOR:true}
   cookies:
     # Production deployments are expected to terminate TLS. Set COOKIE_SECURE=false
     # only for a private HTTP-only test environment.

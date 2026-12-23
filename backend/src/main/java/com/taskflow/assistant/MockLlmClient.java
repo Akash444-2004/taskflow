@@ -1,5 +1,6 @@
 package com.taskflow.assistant;
 
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -58,16 +59,25 @@ public class MockLlmClient implements LlmClient {
     private static final Pattern PROJECT_NAME_CHANGE = Pattern.compile(
             "\\bname\\s*(?:to|:)\\s*(.+)$",
             Pattern.CASE_INSENSITIVE);
+    private static final Pattern ISO_DATE = Pattern.compile("\\b(\\d{4}-\\d{2}-\\d{2})\\b");
+    private static final Pattern BULK_ARROW = Pattern.compile("\\s*(?:->|=>|\\u2192)\\s*");
+    private static final Pattern BULK_STATUS_LEAD = Pattern.compile(
+            "^(?:move|change|set|mark|update|put|turn|reopen)\\b.*\\ball\\b.*\\btasks?\\b.*");
+    private static final Pattern BULK_SPLIT = Pattern.compile(
+            "(?i)\\s+(?:to|into|as)\\s+|\\s*(?:->|=>|\\u2192)\\s*");
     private static final String HELP = """
             I'm Ben, TaskFlow's agentic assistant. I can use TaskFlow's MCP tools for you, for example:
             - "What's overdue?"
             - "List my projects"
-            - "Show my tasks"
+            - "Show my tasks" or "Show all outstanding tasks"
             - "Summarize project Launch"
             - "Create a project called Website"
             - "Rename project Launch to Launch 2"
             - "Create a task \\"Write docs\\" in Launch due 2026-12-31"
             - "Mark task 12 as completed"
+            - "Move all completed tasks to in progress"
+            - "Analyze my activity from 2026-01-01 to 2026-01-31"
+            - "Rank everyone at work"
             - "Delete task 12" or "Delete project Website"
             - "Add alice@example.com to project Launch"
             - "Comment \\"Looks good\\" on task 12"
@@ -75,9 +85,10 @@ public class MockLlmClient implements LlmClient {
 
     private static final String FALLBACK = """
             I'm not sure what you'd like me to do. Try "What's overdue?", "Show my tasks", \
-            "List my projects", "Summarize project Launch", "Create a task ...", \
-            "Create a project ...", "Delete task 12", "Add alice@example.com to project Launch", \
-            or "Mark task 12 as completed".""";
+            "Show all outstanding tasks", "List my projects", "Summarize project Launch", \
+            "Create a project ...", "Delete task 12", "Move all completed tasks to in progress", \
+            "Analyze my activity from 2026-01-01 to 2026-01-31", "Rank everyone at work", \
+            "Add alice@example.com to project Launch", or "Mark task 12 as completed".""";
 
     private final ObjectMapper objectMapper;
     private final AtomicInteger callCounter = new AtomicInteger();
@@ -121,6 +132,33 @@ public class MockLlmClient implements LlmClient {
         }
         if (isCreateProjectIntent(cmd)) {
             return createProjectCall(userText);
+        }
+        if (isActivityReportIntent(cmd)) {
+            return activityReportCall(userText);
+        }
+        if (isTeamRankingIntent(cmd)) {
+            Long projectId = explicitProjectId(userText);
+            return toolCall("taskflow_team_ranking",
+                    projectId == null ? Map.of() : args("projectId", projectId));
+        }
+        if (isBulkDeleteIntent(cmd)) {
+            return listTasksForBulk(userText, cmd);
+        }
+        if (isBulkStatusIntent(cmd)) {
+            if (bulkTargetStatus(cmd) == null) {
+                return text("Which status should I move those tasks to? "
+                        + "Use TODO, IN_PROGRESS or COMPLETED.");
+            }
+            return listTasksForBulk(userText, cmd);
+        }
+        if (isOutstandingIntent(cmd)) {
+            Map<String, Object> args = new LinkedHashMap<>();
+            args.put("openOnly", true);
+            args.put("limit", 200);
+            if (cmd.matches(".*\\bmy\\b.*") || cmd.startsWith("my ")) {
+                args.put("assignedToMe", true);
+            }
+            return toolCall("taskflow_list_tasks", args);
         }
         if (isCreateIntent(cmd)) {
             return toolCall("taskflow_list_projects", Map.of());
@@ -257,6 +295,113 @@ public class MockLlmClient implements LlmClient {
         return text(FALLBACK);
     }
 
+    private LlmResponse activityReportCall(String userText) {
+        List<String> dates = extractIsoDates(userText);
+        LocalDate from;
+        LocalDate to;
+        if (dates.size() >= 2) {
+            from = LocalDate.parse(dates.get(0));
+            to = LocalDate.parse(dates.get(1));
+        } else if (dates.size() == 1) {
+            from = LocalDate.parse(dates.get(0));
+            to = from;
+        } else {
+            to = LocalDate.now();
+            from = to.minusDays(30);
+        }
+        return toolCall("taskflow_activity_report", args(
+                "from", from.toString(),
+                "to", to.toString()
+        ));
+    }
+
+    private LlmResponse listTasksForBulk(String userText, String cmd) {
+        boolean overdueOnly = false;
+        String filterText = cmd;
+        if (isBulkStatusIntent(cmd)) {
+            Matcher split = BULK_SPLIT.matcher(cmd);
+            if (split.find()) {
+                filterText = cmd.substring(0, split.start());
+            }
+        }
+        Long projectId = explicitProjectId(userText);
+        Map<String, Object> args = new LinkedHashMap<>();
+        if (projectId != null) {
+            args.put("projectId", projectId);
+        }
+        String lower = filterText.toLowerCase(Locale.ROOT);
+        if (lower.contains("overdue") || lower.contains("past due")) {
+            overdueOnly = true;
+        } else if (lower.matches(".*\\bin[\\s_]progress\\b.*")) {
+            args.put("status", "IN_PROGRESS");
+        } else if (lower.contains("completed") || lower.contains("done")
+                || lower.contains("finished")) {
+            args.put("status", "COMPLETED");
+        } else if (lower.matches(".*\\bto[\\s_]?do\\b.*")) {
+            args.put("status", "TODO");
+        } else if (lower.contains("open") || lower.contains("outstanding")
+                || lower.contains("unfinished") || lower.contains("pending")) {
+            args.put("openOnly", true);
+        }
+        String priority = extractPriority(filterText);
+        if (priority != null) {
+            args.put("priority", priority);
+        }
+        args.put("limit", 100);
+        String tool = overdueOnly ? "taskflow_overdue_tasks" : "taskflow_list_tasks";
+        if (overdueOnly && projectId == null) {
+            args.remove("projectId");
+        }
+        return toolCall(tool, args);
+    }
+
+    private LlmResponse afterBulkList(String cmd, JsonNode data) {
+        JsonNode tasks = data.path("tasks");
+        if (!tasks.isArray() || tasks.isEmpty()) {
+            return text("No matching tasks were found, so nothing needs to be changed.");
+        }
+        int max = 50;
+        if (tasks.size() > max) {
+            return text("I found " + tasks.size() + " matching tasks, which is more than the bulk "
+                    + "limit of " + max + ". Please narrow the request (for example by project) "
+                    + "so every affected task can be shown before approval.");
+        }
+        List<Long> ids = new ArrayList<>();
+        for (JsonNode task : tasks) {
+            ids.add(task.path("id").asLong());
+        }
+        Map<String, Object> args = new LinkedHashMap<>();
+        args.put("taskIds", ids);
+        if (isBulkDeleteIntent(cmd)) {
+            return toolCall("taskflow_bulk_delete_tasks", args);
+        }
+        String target = bulkTargetStatus(cmd);
+        if (target == null) {
+            return text("Which status should I move those tasks to? "
+                    + "Use TODO, IN_PROGRESS or COMPLETED.");
+        }
+        args.put("status", target);
+        return toolCall("taskflow_bulk_update_tasks", args);
+    }
+
+    private static List<String> extractIsoDates(String text) {
+        List<String> dates = new ArrayList<>();
+        Matcher matcher = ISO_DATE.matcher(text == null ? "" : text);
+        while (matcher.find()) {
+            dates.add(matcher.group(1));
+        }
+        return dates;
+    }
+
+    private static String bulkTargetStatus(String cmd) {
+        Matcher split = BULK_SPLIT.matcher(cmd);
+        if (!split.find()) {
+            return null;
+        }
+        String target = cmd.substring(split.end());
+        return targetStatus(target);
+    }
+
     private LlmResponse startUpdate(String userText, String cmd) {
         Long taskId = taskId(cmd);
         if (taskId != null) {
@@ -294,12 +439,24 @@ public class MockLlmClient implements LlmClient {
             case "taskflow_get_task" -> isUpdateIntent(cmd)
                     ? afterTaskLoaded(cmd, data)
                     : text(formatTask(data));
-            case "taskflow_list_tasks" -> isUpdateIntent(cmd) && !alreadyFetchedTask(turn)
-                    ? afterTaskSearch(userText, cmd, data)
-                    : text(formatTaskList(data));
-            case "taskflow_overdue_tasks" -> text(formatOverdue(data));
+            case "taskflow_list_tasks" -> {
+                if (isBulkStatusIntent(cmd) || isBulkDeleteIntent(cmd)) {
+                    yield afterBulkList(cmd, data);
+                }
+                if (isOutstandingIntent(cmd)) {
+                    yield text(formatOutstanding(data));
+                }
+                yield isUpdateIntent(cmd) && !alreadyFetchedTask(turn)
+                        ? afterTaskSearch(userText, cmd, data)
+                        : text(formatTaskList(data));
+            }
+            case "taskflow_overdue_tasks" -> (isBulkStatusIntent(cmd) || isBulkDeleteIntent(cmd))
+                    ? afterBulkList(cmd, data)
+                    : text(formatOverdue(data));
             case "taskflow_my_tasks" -> text(formatMyTasks(data));
             case "taskflow_dashboard" -> text(formatDashboard(data));
+            case "taskflow_activity_report" -> text(formatActivityReport(data));
+            case "taskflow_team_ranking" -> text(formatTeamRanking(data));
             case "taskflow_whoami" -> text(formatWhoami(data));
             case "taskflow_list_comments" -> text(formatComments(data));
             default -> text("Done.");
@@ -660,6 +817,51 @@ public class MockLlmClient implements LlmClient {
 
     private static boolean isDeleteTaskIntent(String cmd) {
         return cmd.matches("^(?:delete|remove|destroy)\\b.*\\btasks?\\b.*");
+    }
+
+    private static boolean isBulkDeleteIntent(String cmd) {
+        return cmd.matches("^(?:delete|remove|destroy)\\b.*\\ball\\b.*\\btasks?\\b.*");
+    }
+
+    private static boolean isBulkStatusIntent(String cmd) {
+        if (!cmd.contains("all") || !cmd.matches(".*\\btasks?\\b.*")) {
+            return false;
+        }
+        if (cmd.matches("^(?:delete|remove|destroy)\\b.*")) {
+            return false;
+        }
+        return BULK_STATUS_LEAD.matcher(cmd).matches()
+                || cmd.matches("^all\\b.*\\btasks?\\b.*(?:->|=>|\\u2192|\\bto\\b|\\binto\\b).*");
+    }
+
+    private static boolean isOutstandingIntent(String cmd) {
+        boolean mentionsOutstanding = cmd.contains("outstanding")
+                || cmd.contains("unfinished")
+                || cmd.matches(".*\\bopen\\s+tasks?\\b.*");
+        if (!mentionsOutstanding) {
+            return false;
+        }
+        if (isBulkStatusIntent(cmd) || isBulkDeleteIntent(cmd) || isOverdueIntent(cmd)) {
+            return false;
+        }
+        return !cmd.matches("^(?:delete|remove|move|change|set|mark|update|put|turn|reopen)\\b.*");
+    }
+
+    private static boolean isActivityReportIntent(String cmd) {
+        return cmd.contains("activity")
+                || cmd.contains("what did i do")
+                || cmd.contains("analyze my work")
+                || cmd.contains("analyse my work")
+                || cmd.contains("my report");
+    }
+
+    private static boolean isTeamRankingIntent(String cmd) {
+        return cmd.matches(".*\\brank(?:ing|ings|ed)?\\b.*")
+                || cmd.contains("leaderboard")
+                || cmd.contains("who is doing the most")
+                || cmd.contains("who's doing the most")
+                || cmd.contains("compare the team")
+                || cmd.contains("team performance");
     }
 
     private static boolean isDeleteCommentIntent(String cmd) {
@@ -1068,6 +1270,102 @@ public class MockLlmClient implements LlmClient {
         StringBuilder sb = new StringBuilder("You have ").append(tasks.size())
                 .append(tasks.size() == 1 ? " task assigned to you:" : " tasks assigned to you:");
         appendTaskList(sb, tasks, "");
+        return sb.toString();
+    }
+
+    private static String formatOutstanding(JsonNode data) {
+        JsonNode tasks = data.path("tasks");
+        if (!tasks.isArray() || tasks.isEmpty()) {
+            return "You have no outstanding tasks. Nice work!";
+        }
+        StringBuilder sb = new StringBuilder("There ").append(tasks.size() == 1 ? "is " : "are ")
+                .append(tasks.size()).append(tasks.size() == 1
+                        ? " outstanding task:"
+                        : " outstanding tasks:");
+        appendTaskList(sb, tasks, "");
+        return sb.toString();
+    }
+
+    private static String formatActivityReport(JsonNode data) {
+        JsonNode project = data.path("projectActivity");
+        JsonNode mine = data.path("myActivity");
+        StringBuilder sb = new StringBuilder("Activity from **").append(data.path("from").asString("?"))
+                .append("** to **").append(data.path("to").asString("?")).append("** across ")
+                .append(data.path("scopeProjectCount").asLong(0))
+                .append(data.path("scopeProjectCount").asLong(0) == 1
+                        ? " accessible project:"
+                        : " accessible projects:");
+        JsonNode projects = data.path("scopeProjects");
+        if (projects.isArray() && !projects.isEmpty()) {
+            List<String> names = new ArrayList<>();
+            for (JsonNode name : projects) {
+                names.add(name.asString(""));
+            }
+            sb.append(" ").append(String.join(", ", names));
+        }
+        sb.append("\n\n**Your activity**\n");
+        sb.append("- Tasks created by you: ").append(mine.path("tasksCreated").asLong(0)).append("\n");
+        sb.append("- Assigned tasks updated: ").append(mine.path("tasksUpdated").asLong(0)).append("\n");
+        sb.append("- Assigned tasks completed (estimated): ")
+                .append(mine.path("tasksCompletedEstimate").asLong(0)).append("\n");
+        sb.append("- Comments added: ").append(mine.path("commentsAdded").asLong(0)).append("\n");
+        sb.append("- Current open assigned tasks: ")
+                .append(mine.path("openAssignedTasks").asLong(0))
+                .append(" (").append(mine.path("overdueAssignedTasks").asLong(0))
+                .append(" overdue, ").append(mine.path("highPriorityOpenAssignedTasks").asLong(0))
+                .append(" high priority)\n");
+        sb.append("\n**Across accessible projects**\n");
+        sb.append("- Tasks created: ").append(project.path("tasksCreated").asLong(0)).append("\n");
+        sb.append("- Tasks updated: ").append(project.path("tasksUpdated").asLong(0)).append("\n");
+        sb.append("- Tasks completed (estimated): ")
+                .append(project.path("tasksCompletedEstimate").asLong(0)).append("\n");
+        sb.append("- Comments added: ").append(project.path("commentsAdded").asLong(0)).append("\n");
+        JsonNode notes = data.path("notes");
+        if (notes.isArray() && !notes.isEmpty()) {
+            sb.append("\n**Notes:**");
+            for (JsonNode note : notes) {
+                sb.append("\n- ").append(note.asString(""));
+            }
+        }
+        return sb.toString();
+    }
+
+    private static String formatTeamRanking(JsonNode data) {
+        JsonNode members = data.path("members");
+        if (!members.isArray() || members.isEmpty()) {
+            return "There are no team members in the accessible projects yet.";
+        }
+        StringBuilder sb = new StringBuilder("Team work ranking across ")
+                .append(data.path("scopeProjectCount").asLong(0))
+                .append(data.path("scopeProjectCount").asLong(0) == 1
+                        ? " accessible project:"
+                        : " accessible projects:");
+        int shown = 0;
+        for (JsonNode member : members) {
+            if (shown++ >= 25) {
+                sb.append("\n- ...and ").append(members.size() - 25).append(" more.");
+                break;
+            }
+            sb.append("\n").append(member.path("rank").asInt(0)).append(". **")
+                    .append(member.path("fullName").asString("Unknown")).append("** \u2014 ")
+                    .append(member.path("completed").asLong(0)).append(" completed, ")
+                    .append(member.path("open").asLong(0)).append(" open (")
+                    .append(member.path("overdue").asLong(0)).append(" overdue, ")
+                    .append(member.path("highPriorityOpen").asLong(0)).append(" high priority), ")
+                    .append(member.path("assignedTotal").asLong(0)).append(" assigned");
+            JsonNode roles = member.path("roles");
+            if (roles.isArray() && !roles.isEmpty()) {
+                List<String> roleNames = new ArrayList<>();
+                for (JsonNode role : roles) {
+                    roleNames.add(role.asString(""));
+                }
+                sb.append(" \u2014 ").append(String.join(", ", roleNames));
+            }
+        }
+        String ordering = data.path("ordering").asString("");
+        if (!ordering.isBlank()) {
+            sb.append("\n\n").append(ordering);
+        }
         return sb.toString();
     }
 

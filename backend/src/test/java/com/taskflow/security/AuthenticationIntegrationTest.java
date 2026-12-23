@@ -425,6 +425,12 @@ class AuthenticationIntegrationTest {
 
         assertThat(setCookieHeader(changed.getResponse(), REFRESH_COOKIE)).contains("Max-Age=0");
 
+        // Access tokens issued before the password change are invalidated by
+        // the token version claim, not just the refresh token.
+        mockMvc.perform(get("/api/users/me")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(session.accessToken())))
+                .andExpect(status().isUnauthorized());
+
         performRefresh(session.refreshToken(), csrf)
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.code").value("INVALID_REFRESH_TOKEN"));

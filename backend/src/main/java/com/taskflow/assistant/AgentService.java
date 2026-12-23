@@ -291,11 +291,13 @@ public class AgentService {
                     try {
                         ObjectNode prepared = toolService.prepare(tool, args);
                         if (pending == null) {
+                            ActionPreview preview = describeAction(tool, prepared);
                             pending = new PendingProposal(
                                     tool,
                                     prepared,
                                     tool.title(),
-                                    describeAction(tool, prepared)
+                                    preview.summary(),
+                                    preview.details()
                             );
                         } else {
                             toolResults.add(LlmMessage.tool(
@@ -420,8 +422,8 @@ public class AgentService {
         }
     }
 
-    private static String describeAction(McpTool tool, ObjectNode args) {
-        return switch (tool.name()) {
+    private static ActionPreview describeAction(McpTool tool, ObjectNode args) {
+        String summary = switch (tool.name()) {
             case "taskflow_create_task" -> describeCreateTask(args);
             case "taskflow_update_task" -> describeUpdateTask(args);
             case "taskflow_delete_task" -> "Delete task #" + args.path("taskId").asLong()
@@ -440,8 +442,239 @@ public class AgentService {
             case "taskflow_add_comment" -> describeAddComment(args);
             case "taskflow_delete_comment" -> "Delete comment #" + args.path("commentId").asLong()
                     + " \u2014 this cannot be undone.";
+            case "taskflow_bulk_create_tasks" -> describeBulkCreateTasks(args);
+            case "taskflow_bulk_update_tasks" -> describeBulkUpdateTasks(args);
+            case "taskflow_bulk_delete_tasks" -> describeBulkDeleteTasks(args);
             default -> tool.title();
         };
+        return new ActionPreview(summary, describeDetails(tool.name(), args));
+    }
+
+    private record ActionPreview(String summary, List<String> details) {
+    }
+
+    /**
+     * Full server-rendered preview of every affected item and changed value.
+     * The summaries stay short for the approval card header; these lines make
+     * sure nothing (such as a long description or comment) is hidden from the
+     * person approving the write.
+     */
+    private static List<String> describeDetails(String tool, ObjectNode args) {
+        List<String> details = new ArrayList<>();
+        switch (tool) {
+            case "taskflow_create_task" -> {
+                details.add("Project: #" + args.path("projectId").asLong());
+                details.add("Title: \"" + args.path("title").asString("") + "\"");
+                if (args.has("description")) {
+                    details.add("Description: " + fullText(args.get("description")));
+                }
+                addCommonTaskDetails(details, args);
+            }
+            case "taskflow_update_task" -> {
+                details.add("Task: #" + args.path("taskId").asLong());
+                addUpdateTaskDetails(details, args);
+            }
+            case "taskflow_delete_task" ->
+                    details.add("Task #" + args.path("taskId").asLong()
+                            + " and all of its comments will be permanently deleted.");
+            case "taskflow_create_project" -> {
+                details.add("Name: \"" + args.path("name").asString("") + "\"");
+                if (args.has("description")) {
+                    details.add("Description: " + fullText(args.get("description")));
+                }
+                addCommonProjectDetails(details, args);
+            }
+            case "taskflow_update_project" -> {
+                details.add("Project: #" + args.path("projectId").asLong());
+                if (args.has("name")) {
+                    details.add("Name: \"" + args.path("name").asString("") + "\"");
+                }
+                if (args.has("description") || hasExplicitNull(args, "description")) {
+                    details.add("Description: " + nullableFullText(args.get("description")));
+                }
+                if (args.has("status")) {
+                    details.add("Status: " + args.path("status").asString(""));
+                }
+                if (args.has("startDate") || hasExplicitNull(args, "startDate")) {
+                    details.add("Start date: " + nullableDate(args.get("startDate")));
+                }
+                if (args.has("dueDate") || hasExplicitNull(args, "dueDate")) {
+                    details.add("Due date: " + nullableDate(args.get("dueDate")));
+                }
+            }
+            case "taskflow_delete_project" ->
+                    details.add("Project #" + args.path("projectId").asLong()
+                            + " with all of its tasks, comments and memberships will be permanently deleted.");
+            case "taskflow_add_project_member" -> {
+                details.add("Project: #" + args.path("projectId").asLong());
+                details.add("Email: " + args.path("email").asString(""));
+                details.add("Role: MEMBER");
+            }
+            case "taskflow_remove_project_member" -> {
+                details.add("Project: #" + args.path("projectId").asLong());
+                details.add("Member user: #" + args.path("memberUserId").asLong());
+            }
+            case "taskflow_leave_project" ->
+                    details.add("Project: #" + args.path("projectId").asLong());
+            case "taskflow_add_comment" -> {
+                details.add("Task: #" + args.path("taskId").asLong());
+                details.add("Comment: " + args.path("content").asString(""));
+            }
+            case "taskflow_delete_comment" ->
+                    details.add("Comment #" + args.path("commentId").asLong()
+                            + " will be permanently deleted.");
+            case "taskflow_bulk_create_tasks" -> {
+                details.add("Project: #" + args.path("projectId").asLong());
+                JsonNode tasks = args.path("tasks");
+                if (tasks.isArray()) {
+                    int index = 0;
+                    for (JsonNode task : tasks) {
+                        index++;
+                        List<String> lines = new ArrayList<>();
+                        lines.add("Title: \"" + task.path("title").asString("") + "\"");
+                        if (task.has("description")) {
+                            lines.add("Description: " + fullText(task.get("description")));
+                        }
+                        addCommonTaskDetails(lines, task);
+                        details.add("New task " + index + ": " + String.join("; ", lines));
+                    }
+                }
+            }
+            case "taskflow_bulk_update_tasks" -> {
+                JsonNode ids = args.path("taskIds");
+                if (ids.isArray()) {
+                    for (JsonNode id : ids) {
+                        List<String> lines = new ArrayList<>();
+                        lines.add("Task #" + id.asLong());
+                        addUpdateTaskDetails(lines, args);
+                        details.add(String.join("; ", lines));
+                    }
+                }
+            }
+            case "taskflow_bulk_delete_tasks" -> {
+                JsonNode ids = args.path("taskIds");
+                if (ids.isArray()) {
+                    for (JsonNode id : ids) {
+                        details.add("Task #" + id.asLong()
+                                + " and all of its comments will be permanently deleted.");
+                    }
+                }
+            }
+            default -> {
+                // No extra detail lines for this tool.
+            }
+        }
+        return details;
+    }
+
+    private static void addCommonTaskDetails(List<String> details, JsonNode args) {
+        if (args.has("priority")) {
+            details.add("Priority: " + args.path("priority").asString(""));
+        }
+        if (args.has("status")) {
+            details.add("Status: " + args.path("status").asString(""));
+        }
+        if (args.has("startDate")) {
+            details.add("Start date: " + args.path("startDate").asString(""));
+        }
+        if (args.has("dueDate")) {
+            details.add("Due date: " + args.path("dueDate").asString(""));
+        }
+        if (args.has("assignedToId")) {
+            details.add("Assignee: user #" + args.path("assignedToId").asLong());
+        }
+    }
+
+    private static void addCommonProjectDetails(List<String> details, JsonNode args) {
+        if (args.has("status")) {
+            details.add("Status: " + args.path("status").asString(""));
+        }
+        if (args.has("startDate")) {
+            details.add("Start date: " + args.path("startDate").asString(""));
+        }
+        if (args.has("dueDate")) {
+            details.add("Due date: " + args.path("dueDate").asString(""));
+        }
+    }
+
+    private static void addUpdateTaskDetails(List<String> details, JsonNode args) {
+        if (args.has("title")) {
+            details.add("Title: \"" + args.path("title").asString("") + "\"");
+        }
+        if (args.has("description") || hasExplicitNull(args, "description")) {
+            details.add("Description: " + nullableFullText(args.get("description")));
+        }
+        if (args.has("status")) {
+            details.add("Status: " + args.path("status").asString(""));
+        }
+        if (args.has("priority")) {
+            details.add("Priority: " + args.path("priority").asString(""));
+        }
+        if (args.has("assignedToId") || hasExplicitNull(args, "assignedToId")) {
+            JsonNode assignee = args.get("assignedToId");
+            details.add("Assignee: " + (assignee == null || assignee.isNull()
+                    ? "Unassigned"
+                    : "user #" + assignee.asLong()));
+        }
+        if (args.has("startDate") || hasExplicitNull(args, "startDate")) {
+            details.add("Start date: " + nullableDate(args.get("startDate")));
+        }
+        if (args.has("dueDate") || hasExplicitNull(args, "dueDate")) {
+            details.add("Due date: " + nullableDate(args.get("dueDate")));
+        }
+    }
+
+    private static String fullText(JsonNode node) {
+        String value = node == null || node.isNull() ? "" : node.asString("");
+        return value.isEmpty() ? "(empty)" : value;
+    }
+
+    private static String nullableFullText(JsonNode node) {
+        return node == null || node.isNull() ? "(cleared)" : fullText(node);
+    }
+
+    private static String describeBulkCreateTasks(ObjectNode args) {
+        JsonNode tasks = args.path("tasks");
+        int count = tasks.isArray() ? tasks.size() : 0;
+        return "Create " + count + (count == 1 ? " task" : " tasks")
+                + " in project #" + args.path("projectId").asLong() + ".";
+    }
+
+    private static String describeBulkUpdateTasks(ObjectNode args) {
+        JsonNode ids = args.path("taskIds");
+        int count = ids.isArray() ? ids.size() : 0;
+        List<String> changes = new ArrayList<>();
+        addChangeSummaries(changes, args);
+        return "Update " + count + (count == 1 ? " task" : " tasks")
+                + (changes.isEmpty() ? "" : " \u2014 " + String.join(", ", changes)) + ".";
+    }
+
+    private static String describeBulkDeleteTasks(ObjectNode args) {
+        JsonNode ids = args.path("taskIds");
+        int count = ids.isArray() ? ids.size() : 0;
+        return "Delete " + count + (count == 1 ? " task" : " tasks")
+                + " \u2014 this permanently removes them and their comments.";
+    }
+
+    private static void addChangeSummaries(List<String> changes, JsonNode args) {
+        if (args.has("status")) {
+            changes.add("status: " + args.path("status").asString(""));
+        }
+        if (args.has("priority")) {
+            changes.add("priority: " + args.path("priority").asString(""));
+        }
+        if (args.has("assignedToId") || hasExplicitNull(args, "assignedToId")) {
+            JsonNode assignee = args.get("assignedToId");
+            changes.add(assignee == null || assignee.isNull()
+                    ? "unassign"
+                    : "assignee: user #" + assignee.asLong());
+        }
+        if (args.has("startDate") || hasExplicitNull(args, "startDate")) {
+            changes.add("start date: " + nullableDate(args.get("startDate")));
+        }
+        if (args.has("dueDate") || hasExplicitNull(args, "dueDate")) {
+            changes.add("due date: " + nullableDate(args.get("dueDate")));
+        }
     }
 
     private static String describeCreateTask(ObjectNode args) {
@@ -565,6 +798,11 @@ public class AgentService {
         return node == null || node.isNull() ? "none" : node.asString("");
     }
 
+    private static boolean hasExplicitNull(JsonNode node, String name) {
+        JsonNode value = node.get(name);
+        return value != null && value.isNull();
+    }
+
     private static String describeCompleted(McpTool tool, ToolExecution execution) {
         JsonNode result = execution.result();
         return switch (tool.name()) {
@@ -598,6 +836,27 @@ public class AgentService {
             }
             case "taskflow_delete_task" -> "Deleted task #" + result.path("taskId").asLong()
                     + " \"" + result.path("title").asString("") + "\".";
+            case "taskflow_bulk_create_tasks" -> {
+                List<String> names = taskTitles(result.path("tasks"));
+                yield "Created " + result.path("count").asInt(0) + " tasks in project #"
+                        + result.path("projectId").asLong()
+                        + (names.isEmpty() ? "." : ": " + String.join(", ", names) + ".");
+            }
+            case "taskflow_bulk_update_tasks" -> {
+                int count = result.path("count").asInt(0);
+                List<String> changes = new ArrayList<>();
+                if (execution.args() != null) {
+                    addChangeSummaries(changes, execution.args());
+                }
+                yield "Updated " + count + (count == 1 ? " task" : " tasks")
+                        + (changes.isEmpty() ? "" : " (" + String.join(", ", changes) + ")")
+                        + ".";
+            }
+            case "taskflow_bulk_delete_tasks" -> {
+                int count = result.path("count").asInt(0);
+                yield "Deleted " + count + (count == 1 ? " task: " : " tasks: ")
+                        + String.join(", ", taskTitles(result.path("tasks"))) + ".";
+            }
             case "taskflow_create_project" -> {
                 JsonNode project = result.path("project");
                 yield "Created project #" + project.path("id").asLong() + " \""
@@ -637,6 +896,18 @@ public class AgentService {
         };
     }
 
+    private static List<String> taskTitles(JsonNode tasks) {
+        List<String> titles = new ArrayList<>();
+        if (tasks.isArray()) {
+            for (JsonNode task : tasks) {
+                String title = task.path("title").asString("");
+                long id = task.path("id").asLong();
+                titles.add("\"" + title + "\" (#" + id + ")");
+            }
+        }
+        return titles;
+    }
+
     private static ToolTrace toTrace(ToolExecution execution) {
         String preview = execution.text() == null ? "" : execution.text();
         if (preview.length() > PREVIEW_LENGTH) {
@@ -660,6 +931,23 @@ public class AgentService {
                 taskflow_list_members for member and assignee ids, taskflow_list_tasks or \
                 taskflow_my_tasks to find task ids, taskflow_list_comments to find comment ids, and \
                 taskflow_whoami to resolve "me".
+                - By default, when the user says "all completed tasks", "all overdue tasks", "everyone", \
+                or similar without naming a project, interpret it as every project the signed-in user \
+                can access. First list the exact affected tasks (with their project names and ids), \
+                then use the bulk tool so the approval card shows every affected item.
+                - For bulk changes, use taskflow_bulk_create_tasks, taskflow_bulk_update_tasks or \
+                taskflow_bulk_delete_tasks instead of issuing several single-item writes in one turn. \
+                The server renders an exact list of affected items and changed values in the approval \
+                card; never omit tasks to make a proposal look smaller. If the user asks to "do all in \
+                order" or "put for me", do read-only analysis or listing first, then propose the next \
+                write step; after approval the user can continue with the next step. For "all completed \
+                tasks -> in progress", COMPLETED -> IN_PROGRESS is a valid single transition; propose \
+                a bulk update with the exact task ids.
+                - TaskFlow has no completion timestamp and no stored ranking score. Use \
+                taskflow_activity_report for activity during a period (mention that completed is \
+                estimated from currently COMPLETED tasks updated in the period) and \
+                taskflow_team_ranking for comparing workload (report raw counts and roles; never invent \
+                a numeric score).
                 - Project roles: any project member can create and update tasks and add comments. Only \
                 the project owner can update or delete the project and add or remove members. The \
                 project owner or the task creator can delete a task. The comment author or project \

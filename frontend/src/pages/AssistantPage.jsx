@@ -30,15 +30,23 @@ const STORAGE_KEY = "taskflow.ben.activeConversation";
 const SUGGESTIONS = [
   "What's overdue?",
   "List my projects",
-  "Show my tasks",
+  "Show all outstanding tasks",
   "Give me a dashboard summary"
 ];
 
 function normalizeDetail(detail) {
+  const pendingAction = detail?.pendingAction
+    ? {
+        ...detail.pendingAction,
+        details: Array.isArray(detail.pendingAction.details)
+          ? detail.pendingAction.details
+          : []
+      }
+    : null;
   return {
     ...detail,
     messages: Array.isArray(detail?.messages) ? detail.messages : [],
-    pendingAction: detail?.pendingAction || null
+    pendingAction
   };
 }
 
@@ -609,6 +617,18 @@ function ConfirmCard({ action, busy, onApprove, onCancel }) {
             {action.destructive ? " · destructive" : ""}
           </p>
           <p className="mt-1 text-sm text-muted">{action.summary}</p>
+          {Array.isArray(action.details) && action.details.length > 0 ? (
+            <ul
+              aria-label="Affected items and changes"
+              className="mt-2 max-h-56 space-y-1 overflow-y-auto rounded-lg border border-line/70 bg-surface/70 p-2 text-xs text-muted"
+            >
+              {action.details.map((detail, index) => (
+                <li key={index} className="break-words">
+                  {detail}
+                </li>
+              ))}
+            </ul>
+          ) : null}
           {action.destructive ? (
             <p className="mt-1 text-xs font-medium text-danger">
               This action permanently removes data and cannot be undone.

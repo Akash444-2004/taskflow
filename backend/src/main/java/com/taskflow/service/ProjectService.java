@@ -1,6 +1,7 @@
 package com.taskflow.service;
 
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -113,6 +114,31 @@ public class ProjectService {
         return PageResponse.of(page, content);
     }
 
+    /**
+     * Returns every accessible project in one list, paging internally so
+     * "all projects" tool requests are not silently capped at one page.
+     */
+    @Transactional(readOnly = true)
+    public List<ProjectResponse> allAccessible(Long userId) {
+        List<ProjectResponse> all = new ArrayList<>();
+        int page = 0;
+        PageResponse<ProjectResponse> current;
+        do {
+            current = list(
+                    userId,
+                    null,
+                    null,
+                    PageRequest.of(
+                            page++,
+                            100,
+                            Sort.by(Sort.Direction.DESC, Project_.UPDATED_AT)
+                    )
+            );
+            all.addAll(current.content());
+        } while (!current.last() && page < 100);
+        return all;
+    }
+
     @Transactional(readOnly = true)
     public ProjectResponse get(Long projectId, Long userId) {
         Project project = projectAccessService.requireMember(projectId, userId);
@@ -186,13 +212,13 @@ public class ProjectService {
         User memberUser = userRepository.findByEmailIgnoreCase(request.email().trim())
                 .orElseThrow(() -> new NotFoundException(
                         "USER_NOT_FOUND",
-                        "No account exists with that email address."
+                        "No eligible TaskFlow account matches that email address."
                 ));
 
         if (!memberUser.isEnabled()) {
-            throw new ConflictException(
-                    "USER_DISABLED",
-                    "That account is disabled and cannot be added to a project."
+            throw new NotFoundException(
+                    "USER_NOT_FOUND",
+                    "No eligible TaskFlow account matches that email address."
             );
         }
 

@@ -3,10 +3,12 @@ package com.taskflow.mcp;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
@@ -31,9 +33,11 @@ import com.taskflow.entity.Task;
 import com.taskflow.enums.ProjectStatus;
 import com.taskflow.enums.TaskPriority;
 import com.taskflow.enums.TaskStatus;
+import com.taskflow.service.BulkTaskService;
 import com.taskflow.service.CommentService;
 import com.taskflow.service.DashboardService;
 import com.taskflow.service.ProjectService;
+import com.taskflow.service.ReportService;
 import com.taskflow.service.TaskService;
 import com.taskflow.service.UserService;
 
@@ -51,7 +55,6 @@ public class TaskFlowToolCatalog {
     private static final List<String> PROJECT_STATUS_VALUES =
             List.of("PLANNING", "ACTIVE", "ON_HOLD", "COMPLETED");
     private static final int DUE_SOON_DAYS = 7;
-    private static final int MAX_PROJECTS_SCANNED = 20;
     private static final String DATE_DESCRIPTION = "ISO date (YYYY-MM-DD).";
     private static final String ASSIGNMENT_NOTE =
             "TaskFlow enforces one-step status transitions: TODO -> IN_PROGRESS, "
@@ -65,6 +68,8 @@ public class TaskFlowToolCatalog {
     private final DashboardService dashboardService;
     private final UserService userService;
     private final CommentService commentService;
+    private final ReportService reportService;
+    private final BulkTaskService bulkTaskService;
     private final List<McpTool> tools;
 
     public TaskFlowToolCatalog(
@@ -72,13 +77,17 @@ public class TaskFlowToolCatalog {
             ProjectService projectService,
             DashboardService dashboardService,
             UserService userService,
-            CommentService commentService
+            CommentService commentService,
+            ReportService reportService,
+            BulkTaskService bulkTaskService
     ) {
         this.taskService = taskService;
         this.projectService = projectService;
         this.dashboardService = dashboardService;
         this.userService = userService;
         this.commentService = commentService;
+        this.reportService = reportService;
+        this.bulkTaskService = bulkTaskService;
         this.tools = buildTools();
     }
 
@@ -162,6 +171,9 @@ public class TaskFlowToolCatalog {
                                 "priority", ToolSchemas.enumString("Filter by priority.", TASK_PRIORITY_VALUES),
                                 "assignedToId", ToolSchemas.integer("Filter by assignee user id.", 1, Long.MAX_VALUE),
                                 "assignedToMe", ToolSchemas.bool("Only tasks assigned to the signed-in user."),
+                                "openOnly", ToolSchemas.bool(
+                                        "Only outstanding tasks (TODO or IN_PROGRESS), excluding completed."
+                                ),
                                 "search", ToolSchemas.string("Match title, project or description.", null, 160),
                                 "limit", ToolSchemas.integer("Maximum tasks (default 100).", 1, 200)
                         ), List.of()),
@@ -171,6 +183,7 @@ public class TaskFlowToolCatalog {
                             TaskPriority priority = args.optionalEnum("priority", TaskPriority.class);
                             Long assignedToId = args.optionalLong("assignedToId", 1, Long.MAX_VALUE);
                             boolean assignedToMe = args.optionalBoolean("assignedToMe", false);
+                            boolean openOnly = args.optionalBoolean("openOnly", false);
                             String search = args.optionalString("search");
                             int limit = args.optionalInt("limit", 1, 200, 100);
 
@@ -183,10 +196,14 @@ public class TaskFlowToolCatalog {
                                         priority,
                                         assignedToId,
                                         search,
+                                        openOnly,
                                         PageRequest.of(0, limit, Sort.by(Sort.Direction.ASC, Task::getCreatedAt))
                                 ).content();
                             } else if (assignedToMe) {
                                 Predicate<TaskResponse> filter = localFilter(priority, assignedToId, search);
+                                if (openOnly) {
+                                    filter = filter.and(task -> task.status() != TaskStatus.COMPLETED);
+                                }
                                 tasks = taskService.assignedToMe(
                                                 userId,
                                                 status,
@@ -196,7 +213,15 @@ public class TaskFlowToolCatalog {
                                         .limit(limit)
                                         .toList();
                             } else {
-                                tasks = listAcrossProjects(userId, status, priority, assignedToId, search, limit);
+                                tasks = listAcrossProjects(
+                                        userId,
+                                        status,
+                                        priority,
+                                        assignedToId,
+                                        search,
+                                        openOnly,
+                                        limit
+                                );
                             }
                             return taskList(tasks);
                         }
@@ -245,7 +270,7 @@ public class TaskFlowToolCatalog {
                                             null,
                                             PageRequest.of(0, 200, Sort.by(Sort.Direction.ASC, Task::getDueDate))
                                     ).content()
-                                    : listAcrossProjects(userId, null, null, null, null, 200);
+                                    : listAcrossProjects(userId, null, null, null, null, false, 200);
                             LocalDate today = LocalDate.now();
                             List<TaskResponse> overdue = candidates.stream()
                                     .filter(task -> task.status() != TaskStatus.COMPLETED)
@@ -263,6 +288,41 @@ public class TaskFlowToolCatalog {
                                 + "due-soon counts, upcoming tasks and recent projects.",
                         ToolSchemas.object(ToolSchemas.props(), List.of()),
                         (userId, args) -> dashboardService.get(userId)
+                ),
+                read(
+                        "taskflow_activity_report",
+                        "Activity report",
+                        "Analyze project and personal activity for an inclusive ISO date range "
+                                + "(YYYY-MM-DD). Returns tasks created, updated, completed (estimated; "
+                                + "TaskFlow has no completion timestamp), comments, and the signed-in "
+                                + "user's open/overdue workload across every accessible project.",
+                        ToolSchemas.object(ToolSchemas.props(
+                                "from", ToolSchemas.string("Inclusive start date. " + DATE_DESCRIPTION, 10, 10),
+                                "to", ToolSchemas.string("Inclusive end date. " + DATE_DESCRIPTION, 10, 10)
+                        ), List.of("from", "to")),
+                        (userId, args) -> reportService.activityReport(
+                                userId,
+                                args.requiredDate("from"),
+                                args.requiredDate("to")
+                        )
+                ),
+                read(
+                        "taskflow_team_ranking",
+                        "Team ranking",
+                        "Compare members' workload across every accessible project (or one project): "
+                                + "project roles, assigned/open/completed/overdue tasks. Ordered by "
+                                + "completed tasks, then fewer open tasks, then name; no invented score.",
+                        ToolSchemas.object(ToolSchemas.props(
+                                "projectId", ToolSchemas.integer(
+                                        "Optional project id; omit to include all accessible projects.",
+                                        1,
+                                        Long.MAX_VALUE
+                                )
+                        ), List.of()),
+                        (userId, args) -> reportService.teamRanking(
+                                userId,
+                                args.optionalLong("projectId", 1, Long.MAX_VALUE)
+                        )
                 ),
                 read(
                         "taskflow_get_task",
@@ -346,6 +406,106 @@ public class TaskFlowToolCatalog {
                         false,
                         TaskFlowToolCatalog::validateUpdateTask,
                         (userId, args) -> updateTask(userId, args)
+                ),
+                write(
+                        "taskflow_bulk_create_tasks",
+                        "Bulk create tasks",
+                        "Create 1 to " + BulkTaskService.MAX_CREATE_ITEMS + " tasks in one approved, "
+                                + "atomic change in a single project. Each task has its own title and "
+                                + "optional fields. " + DATE_DESCRIPTION,
+                        ToolSchemas.object(ToolSchemas.props(
+                                "projectId", ToolSchemas.integer(
+                                        "Project that will own all the tasks.", 1, Long.MAX_VALUE
+                                ),
+                                "tasks", ToolSchemas.array(
+                                        ToolSchemas.object(ToolSchemas.props(
+                                                "title", ToolSchemas.string("Short task title.", 2, 160),
+                                                "description", ToolSchemas.string("Optional details.", null, 5000),
+                                                "priority", ToolSchemas.enumString(
+                                                        "Defaults to MEDIUM.", TASK_PRIORITY_VALUES
+                                                ),
+                                                "status", ToolSchemas.enumString(
+                                                        "Defaults to TODO.", TASK_STATUS_VALUES
+                                                ),
+                                                "startDate", ToolSchemas.string(
+                                                        "Optional start date. " + DATE_DESCRIPTION
+                                                ),
+                                                "dueDate", ToolSchemas.string(
+                                                        "Optional due date. " + DATE_DESCRIPTION
+                                                ),
+                                                "assignedToId", ToolSchemas.integer(
+                                                        "Optional assignee user id from taskflow_list_members.",
+                                                        1,
+                                                        Long.MAX_VALUE
+                                                )
+                                        ), List.of("title")),
+                                        "Tasks to create.",
+                                        1,
+                                        BulkTaskService.MAX_CREATE_ITEMS
+                                )
+                        ), List.of("projectId", "tasks")),
+                        false,
+                        false,
+                        TaskFlowToolCatalog::validateBulkCreateTasks,
+                        (userId, args) -> bulkCreateTasks(userId, args)
+                ),
+                write(
+                        "taskflow_bulk_update_tasks",
+                        "Bulk update tasks",
+                        "Update 1 to " + BulkTaskService.MAX_UPDATE_ITEMS + " tasks with the same "
+                                + "changes in one approved, atomic change. Send only the fields that "
+                                + "should change; every task must pass the normal permission and "
+                                + "status-transition rules or nothing is changed. " + ASSIGNMENT_NOTE,
+                        ToolSchemas.object(ToolSchemas.props(
+                                "taskIds", ToolSchemas.array(
+                                        ToolSchemas.integer("Task id.", 1, Long.MAX_VALUE),
+                                        "Distinct task ids to update (all must be accessible).",
+                                        1,
+                                        BulkTaskService.MAX_UPDATE_ITEMS
+                                ),
+                                "status", ToolSchemas.enumString("New status for every listed task.", TASK_STATUS_VALUES),
+                                "priority", ToolSchemas.enumString(
+                                        "New priority for every listed task.", TASK_PRIORITY_VALUES
+                                ),
+                                "assignedToId", ToolSchemas.nullable(ToolSchemas.integer(
+                                        "New assignee user id for every listed task, or null to unassign.",
+                                        1,
+                                        Long.MAX_VALUE
+                                )),
+                                "startDate", ToolSchemas.nullable(
+                                        ToolSchemas.string("New start date, or null to clear. " + DATE_DESCRIPTION)
+                                ),
+                                "dueDate", ToolSchemas.nullable(
+                                        ToolSchemas.string("New due date, or null to clear. " + DATE_DESCRIPTION)
+                                )
+                        ), List.of("taskIds")),
+                        false,
+                        false,
+                        TaskFlowToolCatalog::validateBulkUpdateTasks,
+                        (userId, args) -> bulkUpdateTasks(userId, args)
+                ),
+                write(
+                        "taskflow_bulk_delete_tasks",
+                        "Bulk delete tasks",
+                        "Permanently delete 1 to " + BulkTaskService.MAX_DELETE_ITEMS + " tasks and "
+                                + "their comments in one approved, atomic change. Every task must be "
+                                + "deletable by the signed-in user or nothing is deleted. Cannot be undone.",
+                        ToolSchemas.object(ToolSchemas.props(
+                                "taskIds", ToolSchemas.array(
+                                        ToolSchemas.integer("Task id.", 1, Long.MAX_VALUE),
+                                        "Distinct task ids to delete.",
+                                        1,
+                                        BulkTaskService.MAX_DELETE_ITEMS
+                                )
+                        ), List.of("taskIds")),
+                        false,
+                        true,
+                        args -> args.requiredLongArray(
+                                "taskIds",
+                                1,
+                                BulkTaskService.MAX_DELETE_ITEMS
+                        ),
+                        (userId, args) -> bulkDeleteTasks(userId, args)
                 ),
                 write(
                         "taskflow_delete_task",
@@ -698,6 +858,144 @@ public class TaskFlowToolCatalog {
         }
     }
 
+    private static void validateBulkCreateTasks(ToolArgs args) {
+        args.requiredLong("projectId");
+        var tasks = args.requiredArray("tasks", 1, BulkTaskService.MAX_CREATE_ITEMS);
+        int index = 0;
+        for (var item : tasks) {
+            index++;
+            if (!item.isObject()) {
+                throw new McpToolInputException("'tasks' item " + index + " must be an object.");
+            }
+            ToolArgs task = new ToolArgs(item);
+            task.requiredString("title", 2, 160);
+            task.optionalString("description", 5000);
+            task.optionalEnum("priority", TaskPriority.class);
+            task.optionalEnum("status", TaskStatus.class);
+            task.optionalDate("startDate");
+            task.optionalDate("dueDate");
+            task.optionalLong("assignedToId", 1, Long.MAX_VALUE);
+        }
+    }
+
+    private static void validateBulkUpdateTasks(ToolArgs args) {
+        List<Long> taskIds = args.requiredLongArray(
+                "taskIds",
+                1,
+                BulkTaskService.MAX_UPDATE_ITEMS
+        );
+        Set<Long> unique = new HashSet<>();
+        for (int i = 0; i < taskIds.size(); i++) {
+            if (!unique.add(taskIds.get(i))) {
+                throw new McpToolInputException(
+                        "'taskIds' item " + (i + 1) + " duplicates task #" + taskIds.get(i) + "."
+                );
+            }
+        }
+        boolean anyField = false;
+        if (args.hasExplicitNull("status") || args.hasExplicitNull("priority")) {
+            throw new McpToolInputException("'status' and 'priority' cannot be null.");
+        }
+        if (args.has("status")) {
+            args.optionalEnum("status", TaskStatus.class);
+            anyField = true;
+        }
+        if (args.has("priority")) {
+            args.optionalEnum("priority", TaskPriority.class);
+            anyField = true;
+        }
+        if (args.has("assignedToId") || args.hasExplicitNull("assignedToId")) {
+            if (args.has("assignedToId")) {
+                args.requiredLong("assignedToId");
+            }
+            anyField = true;
+        }
+        if (args.has("startDate") || args.hasExplicitNull("startDate")) {
+            args.optionalDate("startDate");
+            anyField = true;
+        }
+        if (args.has("dueDate") || args.hasExplicitNull("dueDate")) {
+            args.optionalDate("dueDate");
+            anyField = true;
+        }
+        if (!anyField) {
+            throw new McpToolInputException("Provide at least one field to update.");
+        }
+    }
+
+    private Map<String, Object> bulkCreateTasks(Long userId, ToolArgs args) {
+        Long projectId = args.requiredLong("projectId");
+        List<TaskRequest> requests = new ArrayList<>();
+        for (var item : args.requiredArray("tasks", 1, BulkTaskService.MAX_CREATE_ITEMS)) {
+            ToolArgs task = new ToolArgs(item);
+            requests.add(new TaskRequest(
+                    task.requiredString("title", 2, 160),
+                    task.optionalString("description", 5000),
+                    task.optionalLong("assignedToId", 1, Long.MAX_VALUE),
+                    task.optionalEnum("priority", TaskPriority.class),
+                    task.optionalEnum("status", TaskStatus.class),
+                    task.optionalDate("startDate"),
+                    task.optionalDate("dueDate")
+            ));
+        }
+        List<TaskResponse> created = bulkTaskService.create(projectId, userId, requests);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("created", true);
+        result.put("projectId", projectId);
+        result.put("count", created.size());
+        result.put("tasks", created);
+        return result;
+    }
+
+    private Map<String, Object> bulkUpdateTasks(Long userId, ToolArgs args) {
+        List<Long> taskIds = args.requiredLongArray(
+                "taskIds",
+                1,
+                BulkTaskService.MAX_UPDATE_ITEMS
+        );
+        boolean assigneeProvided = args.has("assignedToId") || args.hasExplicitNull("assignedToId");
+        Long assignedToId = args.has("assignedToId") ? args.requiredLong("assignedToId") : null;
+        boolean startProvided = args.has("startDate") || args.hasExplicitNull("startDate");
+        LocalDate startDate = startProvided ? args.optionalDate("startDate") : null;
+        boolean dueProvided = args.has("dueDate") || args.hasExplicitNull("dueDate");
+        LocalDate dueDate = dueProvided ? args.optionalDate("dueDate") : null;
+
+        BulkTaskService.UpdateFields fields = new BulkTaskService.UpdateFields(
+                null,
+                null,
+                false,
+                assignedToId,
+                assigneeProvided,
+                args.has("priority") ? args.optionalEnum("priority", TaskPriority.class) : null,
+                args.has("status") ? args.optionalEnum("status", TaskStatus.class) : null,
+                startDate,
+                startProvided,
+                dueDate,
+                dueProvided
+        );
+        List<TaskResponse> updated = bulkTaskService.update(userId, taskIds, fields);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("updated", true);
+        result.put("count", updated.size());
+        result.put("tasks", updated);
+        return result;
+    }
+
+    private Map<String, Object> bulkDeleteTasks(Long userId, ToolArgs args) {
+        List<Long> taskIds = args.requiredLongArray(
+                "taskIds",
+                1,
+                BulkTaskService.MAX_DELETE_ITEMS
+        );
+        List<TaskResponse> deleted = bulkTaskService.delete(userId, taskIds);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("deleted", true);
+        result.put("count", deleted.size());
+        result.put("taskIds", taskIds);
+        result.put("tasks", deleted.stream().map(TaskFlowToolCatalog::compactTask).toList());
+        return result;
+    }
+
     private Map<String, Object> projectSummary(Long userId, Long projectId) {
         ProjectResponse project = projectService.get(projectId, userId);
         List<ProjectMemberResponse> members = projectService.listMembers(projectId, userId);
@@ -878,35 +1176,40 @@ public class TaskFlowToolCatalog {
             TaskPriority priority,
             Long assignedToId,
             String search,
+            boolean openOnly,
             int limit
     ) {
-        List<ProjectResponse> projects = projectService.list(
-                userId,
-                null,
-                null,
-                PageRequest.of(0, MAX_PROJECTS_SCANNED, Sort.by(Sort.Direction.DESC, Project::getUpdatedAt))
-        ).content();
+        List<ProjectResponse> projects = projectService.allAccessible(userId);
 
         List<TaskResponse> collected = new ArrayList<>();
         for (ProjectResponse project : projects) {
             if (collected.size() >= limit) {
                 break;
             }
-            PageResponse<TaskResponse> page = taskService.list(
-                    project.id(),
-                    userId,
-                    status,
-                    priority,
-                    assignedToId,
-                    search,
-                    PageRequest.of(0, 100, Sort.by(Sort.Direction.ASC, Task::getCreatedAt))
-            );
-            for (TaskResponse task : page.content()) {
-                collected.add(task);
-                if (collected.size() >= limit) {
-                    break;
+            int pageNumber = 0;
+            PageResponse<TaskResponse> page;
+            do {
+                page = taskService.list(
+                        project.id(),
+                        userId,
+                        status,
+                        priority,
+                        assignedToId,
+                        search,
+                        openOnly,
+                        PageRequest.of(
+                                pageNumber++,
+                                100,
+                                Sort.by(Sort.Direction.ASC, Task::getCreatedAt)
+                        )
+                );
+                for (TaskResponse task : page.content()) {
+                    collected.add(task);
+                    if (collected.size() >= limit) {
+                        break;
+                    }
                 }
-            }
+            } while (!page.last() && collected.size() < limit && pageNumber < 100);
         }
         return collected;
     }

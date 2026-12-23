@@ -4,6 +4,7 @@ import java.util.List;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
@@ -37,10 +38,16 @@ public class McpProtocolHandler {
 
     private final McpToolService toolService;
     private final ObjectMapper objectMapper;
+    private final boolean allowWrites;
 
-    public McpProtocolHandler(McpToolService toolService, ObjectMapper objectMapper) {
+    public McpProtocolHandler(
+            McpToolService toolService,
+            ObjectMapper objectMapper,
+            @Value("${app.mcp.allow-writes:false}") boolean allowWrites
+    ) {
         this.toolService = toolService;
         this.objectMapper = objectMapper;
+        this.allowWrites = allowWrites;
     }
 
     /**
@@ -123,10 +130,15 @@ public class McpProtocolHandler {
         result.put("instructions",
                 "Tools for TaskFlow projects, tasks, members and comments. Every call runs as the "
                         + "authenticated TaskFlow user and respects project membership, roles and task "
-                        + "rules. Read tools are safe to call freely. Write tools change data; in "
-                        + "TaskFlow's Ben assistant every write is stored on the server and requires "
-                        + "the user's explicit approval before it is executed. Destructive tools "
-                        + "permanently remove data and are marked with destructiveHint.");
+                        + "rules. Read tools are safe to call freely. Write tools change data: "
+                        + (allowWrites
+                                ? "this endpoint has MCP_ALLOW_WRITES enabled for trusted clients, so "
+                                        + "write tools execute immediately when called. Destructive tools "
+                                        + "permanently remove data and are marked with destructiveHint."
+                                : "write tools are disabled on this endpoint by default because they "
+                                        + "cannot collect TaskFlow approvals. Use Ben in TaskFlow for "
+                                        + "approved changes, or enable MCP_ALLOW_WRITES only for a "
+                                        + "trusted client."));
         return result;
     }
 
@@ -167,6 +179,17 @@ public class McpProtocolHandler {
         JsonNode args = params.get("arguments");
         if (args != null && !args.isNull() && !args.isObject()) {
             return error(id, INVALID_PARAMS, "Invalid params: 'arguments' must be an object.");
+        }
+
+        if (!tool.readOnly() && !allowWrites) {
+            ObjectNode result = objectMapper.createObjectNode();
+            ObjectNode content = result.putArray("content").addObject();
+            content.put("type", "text");
+            content.put("text", "Write tools are disabled on this MCP endpoint. TaskFlow's Ben "
+                    + "assistant can propose this change with your explicit approval; a server "
+                    + "administrator can enable MCP_ALLOW_WRITES for a trusted MCP client.");
+            result.put("isError", true);
+            return success(id, result);
         }
 
         ToolExecution execution = toolService.execute(userId, tool, args);

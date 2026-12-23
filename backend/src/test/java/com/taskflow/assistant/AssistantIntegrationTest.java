@@ -11,6 +11,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -700,7 +701,8 @@ class AssistantIntegrationTest {
                 .contains("Deleted project #" + projectId);
         mockMvc.perform(get("/api/projects/{id}", projectId)
                         .header(HttpHeaders.AUTHORIZATION, bearer(owner)))
-                .andExpect(status().isNotFound());
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("PROJECT_ACCESS_DENIED"));
     }
 
     @Test
@@ -933,6 +935,216 @@ class AssistantIntegrationTest {
     // ---------------------------------------------------------------------
     // Helpers
     // ---------------------------------------------------------------------
+
+    @Test
+    void bulkMoveCompletedTasksListsEveryAffectedItemAndExecutesOnlyAfterApproval() throws Exception {
+        String owner = register("Bulk Owner", "bulk-owner@example.com");
+        long launchId = createProject(owner, "Bulk Launch");
+        long websiteId = createProject(owner, "Bulk Website");
+        long doneOne = createTask(owner, launchId, Map.of("title", "Done one", "status", "COMPLETED"));
+        long doneTwo = createTask(owner, launchId, Map.of("title", "Done two", "status", "COMPLETED"));
+        long openOne = createTask(owner, launchId, Map.of("title", "Open one"));
+        long doneThree = createTask(owner, websiteId, Map.of("title", "Done three", "status", "COMPLETED"));
+        String conversationId = createConversation(owner, null);
+
+        JsonNode proposed = send(owner, conversationId, "Move all completed tasks to in progress");
+        JsonNode pending = proposed.path("pendingAction");
+        assertThat(pending.path("tool").asString()).isEqualTo("taskflow_bulk_update_tasks");
+        assertThat(pending.path("destructive").asBoolean()).isFalse();
+        assertThat(pending.path("args").path("status").asString()).isEqualTo("IN_PROGRESS");
+        List<Long> affectedIds = new ArrayList<>();
+        for (JsonNode id : pending.path("args").path("taskIds")) {
+            affectedIds.add(id.asLong());
+        }
+        assertThat(affectedIds).containsExactlyInAnyOrder(doneOne, doneTwo, doneThree);
+        assertThat(pending.path("summary").asString())
+                .contains("Update 3 tasks")
+                .contains("status: IN_PROGRESS");
+        assertThat(pending.path("details").size()).isEqualTo(3);
+        for (JsonNode detail : pending.path("details")) {
+            assertThat(detail.asString()).contains("Status: IN_PROGRESS");
+        }
+
+        // The exact affected items survive a reload from the server-owned proposal.
+        JsonNode restored = getConversation(owner, conversationId);
+        assertThat(restored.path("pendingAction").path("details").size()).isEqualTo(3);
+
+        // Nothing changes until approval.
+        mockMvc.perform(get("/api/tasks/{id}", doneOne)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(owner)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("COMPLETED"));
+
+        JsonNode approved = confirm(owner, conversationId, pending.path("id").asString());
+        assertThat(lastAssistant(approved).path("content").asString())
+                .contains("Updated 3 tasks")
+                .contains("status: IN_PROGRESS");
+        for (long taskId : affectedIds) {
+            mockMvc.perform(get("/api/tasks/{id}", taskId)
+                            .header(HttpHeaders.AUTHORIZATION, bearer(owner)))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.status").value("IN_PROGRESS"));
+        }
+        mockMvc.perform(get("/api/tasks/{id}", openOne)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(owner)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("TODO"));
+    }
+
+    @Test
+    void bulkDeleteIsMarkedDestructiveAndShowsEachTask() throws Exception {
+        String owner = register("Bulk Delete", "bulk-delete@example.com");
+        long projectId = createProject(owner, "Bulk Delete Project");
+        long doneId = createTask(owner, projectId, Map.of("title", "Historic done", "status", "COMPLETED"));
+        long keepId = createTask(owner, projectId, Map.of("title", "Still open"));
+        String conversationId = createConversation(owner, null);
+
+        JsonNode proposed = send(owner, conversationId, "Delete all completed tasks");
+        JsonNode pending = proposed.path("pendingAction");
+        assertThat(pending.path("tool").asString()).isEqualTo("taskflow_bulk_delete_tasks");
+        assertThat(pending.path("destructive").asBoolean()).isTrue();
+        assertThat(pending.path("args").path("taskIds").size()).isEqualTo(1);
+        assertThat(pending.path("args").path("taskIds").get(0).asLong()).isEqualTo(doneId);
+        assertThat(pending.path("details").size()).isEqualTo(1);
+        assertThat(pending.path("details").get(0).asString())
+                .contains("Task #" + doneId)
+                .contains("permanently deleted");
+
+        JsonNode approved = confirm(owner, conversationId, pending.path("id").asString());
+        assertThat(lastAssistant(approved).path("content").asString())
+                .contains("Deleted 1 task");
+        mockMvc.perform(get("/api/tasks/{id}", doneId)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(owner)))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("TASK_NOT_FOUND"));
+        mockMvc.perform(get("/api/tasks/{id}", keepId)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(owner)))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    void mockAnswersActivityReportAndTeamRankingScopedToAccessibleProjects() throws Exception {
+        String owner = register("Report Owner", "report-owner@example.com");
+        String teammate = register("Report Teammate", "report-teammate@example.com");
+        String outsider = register("Report Outsider", "report-outsider@example.com");
+        long ownerId = userId("report-owner@example.com");
+        long teammateId = userId("report-teammate@example.com");
+        long outsiderId = userId("report-outsider@example.com");
+
+        long projectId = createProject(owner, "Report Project");
+        addMemberREST(owner, projectId, "report-teammate@example.com");
+        createTask(owner, projectId, Map.of(
+                "title", "Owner open",
+                "assignedToId", ownerId,
+                "dueDate", LocalDate.now().minusDays(1).toString()
+        ));
+        createTask(owner, projectId, Map.of(
+                "title", "Teammate done",
+                "assignedToId", teammateId,
+                "status", "COMPLETED"
+        ));
+        createTask(teammate, projectId, Map.of(
+                "title", "Teammate open",
+                "assignedToId", teammateId
+        ));
+        long secretProjectId = createProject(outsider, "Report Secret Project");
+        createTask(outsider, secretProjectId, Map.of(
+                "title", "Secret task",
+                "assignedToId", outsiderId
+        ));
+
+        String conversationId = createConversation(owner, null);
+        String from = LocalDate.now().minusDays(1).toString();
+        String to = LocalDate.now().toString();
+        JsonNode report = send(owner, conversationId,
+                "Analyze my activity from " + from + " to " + to);
+        assertThat(lastAssistant(report).path("tools").get(0).path("tool").asString())
+                .isEqualTo("taskflow_activity_report");
+        assertThat(lastAssistant(report).path("tools").get(0).path("ok").asBoolean()).isTrue();
+        String reportText = lastAssistant(report).path("content").asString();
+        assertThat(reportText)
+                .contains("Report Project")
+                .contains("Your activity")
+                .contains("Across accessible projects")
+                .contains("does not store a completion timestamp")
+                .doesNotContain("Report Secret Project")
+                .doesNotContain("Secret task");
+
+        JsonNode ranking = send(owner, conversationId, "Rank everyone at work");
+        assertThat(lastAssistant(ranking).path("tools").get(0).path("tool").asString())
+                .isEqualTo("taskflow_team_ranking");
+        String rankingText = lastAssistant(ranking).path("content").asString();
+        assertThat(rankingText)
+                .contains("Report Teammate")
+                .contains("Report Owner")
+                .contains("1. **Report Teammate**")
+                .contains("completed")
+                .contains("No composite score")
+                .doesNotContain("Report Outsider");
+    }
+
+    @Test
+    void mcpBulkUpdateRollsBackWholeBatchWhenAnyItemFails() throws Exception {
+        String owner = register("Rollback Owner", "rollback-owner@example.com");
+        String outsider = register("Rollback Outsider", "rollback-outsider@example.com");
+        long projectId = createProject(owner, "Rollback Owner Project");
+        long ownerTask = createTask(owner, projectId, Map.of("title", "Owner task"));
+        long outsiderProject = createProject(outsider, "Rollback Outsider Project");
+        long outsiderTask = createTask(outsider, outsiderProject, Map.of("title", "Outsider task"));
+
+        JsonNode result = mcpToolCall(owner, "taskflow_bulk_update_tasks", Map.of(
+                "taskIds", List.of(ownerTask, outsiderTask),
+                "status", "IN_PROGRESS"
+        ));
+        assertThat(result.path("isError").asBoolean()).isTrue();
+        assertThat(result.path("content").get(0).path("text").asString())
+                .contains("You do not have access to this project.");
+
+        // The first task would have been valid on its own, but the failure on
+        // the second rolls the whole transaction back.
+        mockMvc.perform(get("/api/tasks/{id}", ownerTask)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(owner)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("TODO"));
+
+        JsonNode created = mcpToolCall(owner, "taskflow_bulk_create_tasks", Map.of(
+                "projectId", projectId,
+                "tasks", List.of(
+                        Map.of("title", "Bulk created one"),
+                        Map.of("title", "Bulk created two")
+                )
+        ));
+        JsonNode createdJson = readTree(created.path("content").get(0).path("text").asString());
+        assertThat(createdJson.path("count").asInt()).isEqualTo(2);
+        mockMvc.perform(get("/api/projects/{id}/tasks", projectId)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(owner)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(3));
+    }
+
+    // ---------------------------------------------------------------------
+    // Helpers
+    // ---------------------------------------------------------------------
+
+    private JsonNode mcpToolCall(String token, String name, Object args) throws Exception {
+        MvcResult result = mockMvc.perform(post("/mcp")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(token))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .accept(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "jsonrpc", "2.0",
+                                "id", 1,
+                                "method", "tools/call",
+                                "params", Map.of(
+                                        "name", name,
+                                        "arguments", args
+                                )
+                        ))))
+                .andExpect(status().isOk())
+                .andReturn();
+        return readTree(result.getResponse().getContentAsString(StandardCharsets.UTF_8))
+                .path("result");
+    }
 
     private void expirePendingAction(String actionId) {
         AssistantPendingAction action = pendingActionRepository

@@ -215,6 +215,7 @@ public class ConversationService {
             pending.setArgsJson(objectMapper.writeValueAsString(proposal.args()));
             pending.setTitle(proposal.title());
             pending.setSummary(proposal.summary());
+            pending.setDetailsJson(serializeDetails(proposal.details()));
             pending.setDestructive(proposal.tool().destructive());
             pending.setStatus(PendingActionStatus.PENDING);
             pending.setExpiresAt(now.plus(properties.pendingActionTtl()));
@@ -384,9 +385,42 @@ public class ConversationService {
                 args,
                 action.getTitle(),
                 action.getSummary(),
+                parseDetails(action.getDetailsJson()),
                 action.isDestructive(),
                 action.getExpiresAt()
         );
+    }
+
+    private String serializeDetails(List<String> details) {
+        if (details == null || details.isEmpty()) {
+            return "[]";
+        }
+        try {
+            return objectMapper.writeValueAsString(details);
+        } catch (RuntimeException ex) {
+            return "[]";
+        }
+    }
+
+    private List<String> parseDetails(String json) {
+        if (!StringUtils.hasText(json)) {
+            return List.of();
+        }
+        try {
+            JsonNode root = objectMapper.readTree(json);
+            if (root == null || !root.isArray()) {
+                return List.of();
+            }
+            List<String> details = new ArrayList<>();
+            for (JsonNode node : root) {
+                if (node.isString() && !node.asString().isBlank()) {
+                    details.add(node.asString());
+                }
+            }
+            return details;
+        } catch (RuntimeException ex) {
+            return List.of();
+        }
     }
 
     private JsonNode parseArgs(String json) {
@@ -455,6 +489,9 @@ public class ConversationService {
     }
 
     private void ensureRateLimit(Long userId) {
+        // Serialize concurrent sends from the same user while we count recent
+        // messages, so two simultaneous requests cannot both slip past the limit.
+        userRepository.findByIdForUpdate(userId);
         long recent = messageRepository.countRecentForUser(
                 userId,
                 AssistantMessageRole.USER,

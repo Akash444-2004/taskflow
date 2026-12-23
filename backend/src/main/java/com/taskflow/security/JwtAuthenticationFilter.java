@@ -71,6 +71,19 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 return;
             }
 
+            // Tokens issued before a credential change carry an older version
+            // (or none at all, treated as version 0) and must not authenticate.
+            Object rawVersion = jwt.getClaim("ver");
+            long tokenVersion = rawVersion instanceof Number number ? number.longValue() : 0L;
+            if (rawVersion != null && !(rawVersion instanceof Number)) {
+                log.debug("Rejected bearer token with invalid token version claim for user {}", userId);
+                return;
+            }
+            if (tokenVersion != user.getTokenVersion()) {
+                log.debug("Rejected bearer token with stale token version for user {}", userId);
+                return;
+            }
+
             TaskFlowUserPrincipal principal = TaskFlowUserPrincipal.from(user);
             UsernamePasswordAuthenticationToken authentication =
                     UsernamePasswordAuthenticationToken.authenticated(
