@@ -14,11 +14,11 @@ app:
 logging:
   level:
     root: INFO
-    com.taskflow: INFO
-    org.hibernate.orm.jdbc.batch: WARN
+    "[com.taskflow]": INFO
+    "[org.hibernate.orm.jdbc.batch]": WARN
 
 spring:
   jpa:
     properties:
       hibernate:
-        generate_statistics: false
+        "[generate_statistics]": false
