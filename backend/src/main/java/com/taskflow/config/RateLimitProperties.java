@@ -14,6 +14,17 @@ public record RateLimitProperties(
         @DefaultValue("10") int loginPerMinute,
         @DefaultValue("3") int registerPerMinute,
         @DefaultValue("5") int passwordChangePerMinute,
-        @DefaultValue("true") boolean trustForwardedFor
+        @DefaultValue("true") boolean trustForwardedFor,
+        @DefaultValue("20000") int maxTrackedClients
 ) {
+
+    public RateLimitProperties {
+        if (globalPerMinute < 1
+                || loginPerMinute < 1
+                || registerPerMinute < 1
+                || passwordChangePerMinute < 1
+                || maxTrackedClients < 1) {
+            throw new IllegalArgumentException("Rate-limit values must be greater than zero.");
+        }
+    }
 }

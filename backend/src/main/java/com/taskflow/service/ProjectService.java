@@ -231,7 +231,8 @@ public class ProjectService {
             );
         }
 
-        projectMemberRepository.delete(member);
+        taskRepository.unassignFromProjectMember(projectId, memberUserId);
+        projectMemberRepository.deleteByProjectIdAndUserId(projectId, memberUserId);
     }
 
     @Transactional
@@ -245,6 +246,7 @@ public class ProjectService {
             );
         }
 
+        taskRepository.unassignFromProjectMember(projectId, userId);
         projectMemberRepository.deleteByProjectIdAndUserId(projectId, userId);
     }
 

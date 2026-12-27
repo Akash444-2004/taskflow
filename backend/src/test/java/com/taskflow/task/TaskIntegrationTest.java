@@ -23,6 +23,8 @@ import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.jayway.jsonpath.JsonPath;
+import com.taskflow.entity.Task;
+import com.taskflow.repository.TaskRepository;
 import com.taskflow.repository.UserRepository;
 
 import tools.jackson.databind.ObjectMapper;
@@ -43,6 +45,9 @@ class TaskIntegrationTest {
 
     @Autowired
     private UserRepository userRepository;
+
+    @Autowired
+    private TaskRepository taskRepository;
 
     @Test
     void createsListsFiltersAndGetsTasks() throws Exception {
@@ -224,6 +229,36 @@ class TaskIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.totalElements").value(1))
                 .andExpect(jsonPath("$.content[0].title").value("Assigned to member"));
+    }
+
+    @Test
+    void projectRemovalClearsAssignmentsAndHidesLegacyAssignments() throws Exception {
+        String ownerToken = register("Removal Owner", "removalowner@example.com");
+        String memberToken = register("Removal Member", "removalmember@example.com");
+        long projectId = createProject(ownerToken, "Removal Project");
+        addMember(ownerToken, projectId, "removalmember@example.com");
+        long memberId = userId("removalmember@example.com");
+        long taskId = createTask(ownerToken, projectId, "Private assigned task", memberId);
+
+        mockMvc.perform(delete("/api/projects/{projectId}/members/{memberId}", projectId, memberId)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(ownerToken)))
+                .andExpect(status().isNoContent());
+
+        Task unassignedTask = taskRepository.findById(taskId).orElseThrow();
+        assertThat(unassignedTask.getAssignedTo()).isNull();
+
+        // Simulate an old stale assignment from before membership cleanup existed.
+        unassignedTask.setAssignedTo(userRepository.findById(memberId).orElseThrow());
+        taskRepository.saveAndFlush(unassignedTask);
+
+        mockMvc.perform(get("/api/tasks/assigned-to-me")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(memberToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(0));
+
+        mockMvc.perform(get("/api/tasks/{taskId}", taskId)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(memberToken)))
+                .andExpect(status().isForbidden());
     }
 
     private long createProject(String token, String name) throws Exception {

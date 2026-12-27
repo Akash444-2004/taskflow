@@ -1,11 +1,12 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import App from "./App";
-import { AuthProvider } from "./context/AuthContext";
+import { AuthProvider, useAuth } from "./context/AuthContext";
 import { ThemeProvider } from "./context/ThemeContext";
 import { ToastProvider } from "./context/ToastContext";
+import { api } from "./services/api";
 
 vi.mock("./services/api", () => ({
   api: {
@@ -31,6 +32,19 @@ function renderApp(path) {
         </ToastProvider>
       </ThemeProvider>
     </MemoryRouter>
+  );
+}
+
+function RefreshProbe() {
+  const { refresh, status } = useAuth();
+
+  return (
+    <>
+      <button type="button" onClick={() => void Promise.all([refresh(), refresh()])}>
+        Refresh twice
+      </button>
+      <span>{status}</span>
+    </>
   );
 }
 
@@ -65,5 +79,40 @@ describe("App routing", () => {
     expect(
       await screen.findByRole("heading", { name: /this page does not exist/i })
     ).toBeInTheDocument();
+  });
+
+  it("shares one in-flight refresh request across concurrent callers", async () => {
+    let resolveRefresh;
+    const pendingRefresh = new Promise((resolve) => {
+      resolveRefresh = resolve;
+    });
+    api.post
+      .mockReset()
+      .mockRejectedValueOnce(new Error("No active session"))
+      .mockReturnValue(pendingRefresh);
+
+    render(
+      <ThemeProvider>
+        <ToastProvider>
+          <AuthProvider>
+            <RefreshProbe />
+          </AuthProvider>
+        </ToastProvider>
+      </ThemeProvider>
+    );
+
+    await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole("button", { name: "Refresh twice" }));
+    await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+
+    resolveRefresh({
+      data: {
+        accessToken: "test-access-token",
+        user: { id: 1, role: "USER" }
+      }
+    });
+
+    expect(await screen.findByText("authenticated")).toBeInTheDocument();
+    expect(api.post).toHaveBeenCalledTimes(2);
   });
 });

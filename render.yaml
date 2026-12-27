@@ -33,6 +33,9 @@ services:
         value: 1
       - key: JWT_SECRET
         generateValue: true
+      # Must match PROXY_SHARED_SECRET in the Vercel project environment.
+      - key: PROXY_SHARED_SECRET
+        sync: false
       - key: COOKIE_SECURE
         value: true
       # The public Vercel origin (used for CORS and the refresh cookie policy).

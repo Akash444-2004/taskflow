@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState
 } from "react";
 
@@ -20,6 +21,7 @@ const AuthContext = createContext(null);
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [status, setStatus] = useState("loading");
+  const refreshInFlight = useRef(null);
 
   const applySession = useCallback((session) => {
     setAccessToken(session.accessToken);
@@ -34,10 +36,24 @@ export function AuthProvider({ children }) {
   }, []);
 
   const refresh = useCallback(async () => {
-    const config = await csrfConfig();
-    const { data } = await api.post("/auth/refresh", null, config);
-    applySession(data);
-    return data.accessToken;
+    if (!refreshInFlight.current) {
+      const request = (async () => {
+        const config = await csrfConfig();
+        const { data } = await api.post("/auth/refresh", null, config);
+        applySession(data);
+        return data.accessToken;
+      })();
+      refreshInFlight.current = request;
+    }
+
+    const request = refreshInFlight.current;
+    try {
+      return await request;
+    } finally {
+      if (refreshInFlight.current === request) {
+        refreshInFlight.current = null;
+      }
+    }
   }, [applySession]);
 
   useEffect(() => {
