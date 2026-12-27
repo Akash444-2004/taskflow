@@ -9,6 +9,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -59,6 +60,15 @@ public interface TaskRepository extends JpaRepository<Task, Long> {
             select t
             from Task t
             where t.assignedTo.id = :userId
+              and (
+                    t.project.owner.id = :userId
+                    or exists (
+                        select 1
+                        from ProjectMember pm
+                        where pm.project.id = t.project.id
+                          and pm.user.id = :userId
+                    )
+              )
               and (:status is null or t.status = :status)
             """)
     Page<Task> findAssignedToUser(
@@ -72,6 +82,15 @@ public interface TaskRepository extends JpaRepository<Task, Long> {
             select t
             from Task t
             where t.assignedTo.id = :userId
+              and (
+                    t.project.owner.id = :userId
+                    or exists (
+                        select 1
+                        from ProjectMember pm
+                        where pm.project.id = t.project.id
+                          and pm.user.id = :userId
+                    )
+              )
               and t.status <> :completed
               and t.dueDate is not null
             order by t.dueDate asc
@@ -80,6 +99,49 @@ public interface TaskRepository extends JpaRepository<Task, Long> {
             @Param("userId") Long userId,
             @Param("completed") TaskStatus completed,
             Pageable pageable
+    );
+
+    @Query("""
+            select count(t) as totalCount,
+                   count(case when t.status = :completed then 1 else null end) as completedCount,
+                   count(case when t.dueDate < :today and t.status <> :completed then 1 else null end)
+                       as overdueCount,
+                   count(case when t.dueDate between :today and :dueThrough
+                                   and t.status <> :completed then 1 else null end) as dueSoonCount,
+                   count(case when t.status = :todo then 1 else null end) as todoCount,
+                   count(case when t.status = :inProgress then 1 else null end) as inProgressCount
+            from Task t
+            where t.assignedTo.id = :userId
+              and (
+                    t.project.owner.id = :userId
+                    or exists (
+                        select 1
+                        from ProjectMember pm
+                        where pm.project.id = t.project.id
+                          and pm.user.id = :userId
+                    )
+              )
+            """)
+    AssignedTaskStats dashboardStats(
+            @Param("userId") Long userId,
+            @Param("today") LocalDate today,
+            @Param("dueThrough") LocalDate dueThrough,
+            @Param("completed") TaskStatus completed,
+            @Param("todo") TaskStatus todo,
+            @Param("inProgress") TaskStatus inProgress
+    );
+
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
+    @Query("""
+            update Task t
+            set t.assignedTo = null,
+                t.updatedAt = current_timestamp
+            where t.project.id = :projectId
+              and t.assignedTo.id = :userId
+            """)
+    int unassignFromProjectMember(
+            @Param("projectId") Long projectId,
+            @Param("userId") Long userId
     );
 
     long countByProjectId(Long projectId);
@@ -124,5 +186,19 @@ public interface TaskRepository extends JpaRepository<Task, Long> {
         Long getTaskCount();
 
         Long getCompletedTaskCount();
+    }
+
+    interface AssignedTaskStats {
+        Long getTotalCount();
+
+        Long getCompletedCount();
+
+        Long getOverdueCount();
+
+        Long getDueSoonCount();
+
+        Long getTodoCount();
+
+        Long getInProgressCount();
     }
 }

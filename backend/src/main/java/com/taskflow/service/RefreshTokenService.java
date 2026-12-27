@@ -8,6 +8,9 @@ import java.time.Instant;
 import java.util.Base64;
 import java.util.HexFormat;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -23,6 +26,7 @@ import org.hibernate.Hibernate;
 @Service
 public class RefreshTokenService {
 
+    private static final Logger log = LoggerFactory.getLogger(RefreshTokenService.class);
     private static final int TOKEN_BYTE_LENGTH = 32;
 
     private final RefreshTokenRepository refreshTokenRepository;
@@ -106,6 +110,15 @@ public class RefreshTokenService {
     @Transactional
     public void revokeAllForUser(Long userId) {
         refreshTokenRepository.revokeAllActiveByUserId(userId, Instant.now());
+    }
+
+    @Scheduled(cron = "0 17 3 * * *", zone = "UTC")
+    @Transactional
+    public void purgeExpiredTokens() {
+        int deleted = refreshTokenRepository.deleteExpiredBefore(Instant.now());
+        if (deleted > 0) {
+            log.info("Removed {} expired refresh tokens", deleted);
+        }
     }
 
     private String generateRawToken() {

@@ -3,9 +3,14 @@
 # Every secret below must be supplied by the deployment environment.
 
 server:
-  forward-headers-strategy: framework
+  request:
+    header:
+      forwarded:
+        strategy: framework
 
 app:
+  proxy:
+    require-shared-secret: true
   cookies:
     # Production deployments are expected to terminate TLS. Set COOKIE_SECURE=false
     # only for a private HTTP-only test environment.

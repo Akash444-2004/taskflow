@@ -39,6 +39,10 @@ spring:
     time-zone: UTC
   lifecycle:
     timeout-per-shutdown-phase: 20s
+  data:
+    web:
+      pageable:
+        max-page-size: 100
   web:
     error:
       include-message: never
@@ -62,6 +66,10 @@ app:
     register-per-minute: ${RATE_LIMIT_REGISTER_PER_MINUTE:3}
     password-change-per-minute: ${RATE_LIMIT_PASSWORD_CHANGE_PER_MINUTE:5}
     trust-forwarded-for: ${RATE_LIMIT_TRUST_FORWARDED_FOR:true}
+    max-tracked-clients: ${RATE_LIMIT_MAX_TRACKED_CLIENTS:20000}
+  proxy:
+    shared-secret: ${PROXY_SHARED_SECRET:}
+    require-shared-secret: ${PROXY_REQUIRE_SHARED_SECRET:false}
   jwt:
     issuer: ${JWT_ISSUER:taskflow-api}
     secret: ${JWT_SECRET:}

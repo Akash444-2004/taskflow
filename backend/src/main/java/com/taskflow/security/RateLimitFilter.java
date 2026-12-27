@@ -1,6 +1,8 @@
 package com.taskflow.security;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.time.Duration;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
@@ -16,6 +18,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import tools.jackson.databind.ObjectMapper;
+import com.taskflow.config.ProxyProperties;
 import com.taskflow.config.RateLimitProperties;
 import com.taskflow.exception.ApiErrorResponse;
 
@@ -37,8 +40,8 @@ import jakarta.servlet.http.HttpServletResponse;
  * deployment should move the bucket store to Redis.
  *
  * <p>When {@code trust-forwarded-for} is enabled the first {@code X-Forwarded-For}
- * hop is used, which is the real client behind the Vercel rewrite and the Render
- * proxy. Disable it only if the service is reachable without a trusted proxy.
+ * hop is used. Production requests must pass the shared-secret proxy check before
+ * this header is trusted; Vercel overwrites the header with the visitor IP.
  */
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE + 10)
@@ -46,15 +49,25 @@ public class RateLimitFilter extends OncePerRequestFilter {
 
     private static final Logger log = LoggerFactory.getLogger(RateLimitFilter.class);
 
-    private static final int MAX_TRACKED_CLIENTS = 20_000;
     private static final long IDLE_EVICTION_NANOS = Duration.ofMinutes(10).toNanos();
+    private static final long EVICTION_INTERVAL_NANOS = Duration.ofMinutes(1).toNanos();
+    private static final String ORIGIN_SECRET_HEADER = "X-TaskFlow-Origin-Secret";
+    private static final String HEALTH_PATH = "/api/health";
 
     private final RateLimitProperties properties;
+    private final ProxyProperties proxyProperties;
     private final ObjectMapper objectMapper;
     private final ConcurrentHashMap<String, ClientBucket> buckets = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Bucket> overflowBuckets = new ConcurrentHashMap<>();
+    private long nextEvictionCheckNanos;
 
-    public RateLimitFilter(RateLimitProperties properties, ObjectMapper objectMapper) {
+    public RateLimitFilter(
+            RateLimitProperties properties,
+            ProxyProperties proxyProperties,
+            ObjectMapper objectMapper
+    ) {
         this.properties = properties;
+        this.proxyProperties = proxyProperties;
         this.objectMapper = objectMapper;
     }
 
@@ -66,9 +79,30 @@ public class RateLimitFilter extends OncePerRequestFilter {
     ) throws ServletException, IOException {
         String path = request.getRequestURI();
 
+        if (!path.startsWith("/api/")) {
+            filterChain.doFilter(request, response);
+            return;
+        }
+
+        if (proxyProperties.requireSharedSecret()
+                && !HEALTH_PATH.equals(path)
+                && !HttpMethod.OPTIONS.matches(request.getMethod())
+                && !hasValidOriginSecret(request.getHeader(ORIGIN_SECRET_HEADER))) {
+            response.setStatus(HttpStatus.FORBIDDEN.value());
+            response.setContentType("application/json");
+            response.setCharacterEncoding("UTF-8");
+            objectMapper.writeValue(response.getOutputStream(), ApiErrorResponse.of(
+                    HttpStatus.FORBIDDEN,
+                    "ORIGIN_NOT_ALLOWED",
+                    "This API only accepts requests through the configured proxy.",
+                    path
+            ));
+            return;
+        }
+
         if (!properties.enabled()
                 || HttpMethod.OPTIONS.matches(request.getMethod())
-                || !path.startsWith("/api/")) {
+                || HEALTH_PATH.equals(path)) {
             filterChain.doFilter(request, response);
             return;
         }
@@ -105,6 +139,16 @@ public class RateLimitFilter extends OncePerRequestFilter {
         ));
     }
 
+    private boolean hasValidOriginSecret(String providedSecret) {
+        if (providedSecret == null) {
+            return false;
+        }
+        return MessageDigest.isEqual(
+                proxyProperties.sharedSecret().getBytes(StandardCharsets.UTF_8),
+                providedSecret.getBytes(StandardCharsets.UTF_8)
+        );
+    }
+
     private LimitRule ruleFor(String path) {
         if ("/api/auth/login".equals(path)) {
             return new LimitRule("login", properties.loginPerMinute());
@@ -120,22 +164,48 @@ public class RateLimitFilter extends OncePerRequestFilter {
 
     private Bucket bucketFor(String key, LimitRule rule) {
         long now = System.nanoTime();
-        evictIdleClients(now);
+        ClientBucket existing = buckets.get(key);
+        if (existing != null) {
+            existing.lastSeen.set(now);
+            return existing.bucket;
+        }
 
-        ClientBucket entry = buckets.computeIfAbsent(key, ignored -> new ClientBucket(
-                Bucket.builder()
-                        .addLimit(Bandwidth.builder()
-                                .capacity(rule.perMinute())
-                                .refillGreedy(rule.perMinute(), Duration.ofMinutes(1))
-                                .build())
-                        .build()
-        ));
-        entry.lastSeen.set(now);
-        return entry.bucket;
+        return createBucket(key, rule, now);
+    }
+
+    private synchronized Bucket createBucket(String key, LimitRule rule, long now) {
+        ClientBucket existing = buckets.get(key);
+        if (existing != null) {
+            existing.lastSeen.set(now);
+            return existing.bucket;
+        }
+
+        if (buckets.size() >= properties.maxTrackedClients() && now >= nextEvictionCheckNanos) {
+            nextEvictionCheckNanos = now + EVICTION_INTERVAL_NANOS;
+            evictIdleClients(now);
+        }
+
+        if (buckets.size() >= properties.maxTrackedClients()) {
+            return overflowBuckets.computeIfAbsent(rule.name(), ignored -> newBucket(rule));
+        }
+
+        ClientBucket created = new ClientBucket(newBucket(rule));
+        created.lastSeen.set(now);
+        buckets.put(key, created);
+        return created.bucket;
+    }
+
+    private Bucket newBucket(LimitRule rule) {
+        return Bucket.builder()
+                .addLimit(Bandwidth.builder()
+                        .capacity(rule.perMinute())
+                        .refillGreedy(rule.perMinute(), Duration.ofMinutes(1))
+                        .build())
+                .build();
     }
 
     private void evictIdleClients(long now) {
-        if (buckets.size() < MAX_TRACKED_CLIENTS) {
+        if (buckets.size() < properties.maxTrackedClients()) {
             return;
         }
         buckets.entrySet().removeIf(entry -> now - entry.getValue().lastSeen.get() > IDLE_EVICTION_NANOS);

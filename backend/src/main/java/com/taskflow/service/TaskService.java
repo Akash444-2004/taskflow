@@ -104,7 +104,8 @@ public class TaskService {
     }
 
     @Transactional(readOnly = true)
-    public TaskResponse get(Long taskId, Long userId) {        Task task = findDetailed(taskId);
+    public TaskResponse get(Long taskId, Long userId) {
+        Task task = findDetailed(taskId);
         projectAccessService.requireMember(task.getProject().getId(), userId);
         return toResponse(task, task.getProject().getName());
     }

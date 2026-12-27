@@ -4,9 +4,13 @@ const ThemeContext = createContext(null);
 const STORAGE_KEY = "taskflow-theme";
 
 function getInitialTheme() {
-  const saved = localStorage.getItem(STORAGE_KEY);
-  if (saved === "light" || saved === "dark") {
-    return saved;
+  try {
+    const saved = localStorage.getItem(STORAGE_KEY);
+    if (saved === "light" || saved === "dark") {
+      return saved;
+    }
+  } catch {
+    // Storage can be unavailable in private browsing or restricted contexts.
   }
   return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 }
@@ -18,7 +22,11 @@ export function ThemeProvider({ children }) {
     const isDark = theme === "dark";
     document.documentElement.classList.toggle("dark", isDark);
     document.documentElement.style.colorScheme = isDark ? "dark" : "light";
-    localStorage.setItem(STORAGE_KEY, theme);
+    try {
+      localStorage.setItem(STORAGE_KEY, theme);
+    } catch {
+      // Theme still applies for this session when storage is unavailable.
+    }
     document
       .querySelector('meta[name="theme-color"]')
       ?.setAttribute("content", isDark ? "#111827" : "#f7f8fa");

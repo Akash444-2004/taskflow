@@ -99,6 +99,8 @@ npm run build
 
 The scripts set good defaults, so you usually won't need a `.env` file. If you want to override something, copy `backend/.env.example` to `backend/.env`. The important variables are `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, `SERVER_PORT`, `FRONTEND_URL` and `JWT_SECRET`.
 
+For production, generate one random `PROXY_SHARED_SECRET` (for example, `openssl rand -hex 32`) and set the same value in the Render API environment and the Vercel project environment (including Preview if previews should use the production API). The Vercel API route adds it to proxied requests; the API rejects direct requests to protected endpoints. `/api/health` remains available for Render health checks. Configure this in both platforms before deploying a production build.
+
 ## Troubleshooting
 
 - **Port already in use** — run `npm run stop`, then start again.

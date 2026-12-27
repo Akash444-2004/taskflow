@@ -171,9 +171,9 @@ public class GlobalExceptionHandler {
             HttpServletRequest request
     ) {
         log.warn(
-                "Database constraint violation at {}: {}",
+                "Database constraint violation at {} ({})",
                 request.getRequestURI(),
-                ex.getMostSpecificCause().getMessage()
+                ex.getMostSpecificCause().getClass().getSimpleName()
         );
         return ResponseEntity.status(HttpStatus.CONFLICT)
                 .body(ApiErrorResponse.of(

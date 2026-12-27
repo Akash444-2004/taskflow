@@ -42,27 +42,26 @@ public class DashboardService {
     @Transactional(readOnly = true)
     public DashboardResponse get(Long userId) {
         LocalDate today = LocalDate.now();
+        TaskRepository.AssignedTaskStats taskStats = taskRepository.dashboardStats(
+                userId,
+                today,
+                today.plusDays(DUE_SOON_DAYS),
+                TaskStatus.COMPLETED,
+                TaskStatus.TODO,
+                TaskStatus.IN_PROGRESS
+        );
 
         Map<TaskStatus, Long> tasksByStatus = new EnumMap<>(TaskStatus.class);
-        for (TaskStatus status : TaskStatus.values()) {
-            tasksByStatus.put(status, taskRepository.countByAssignedToIdAndStatus(userId, status));
-        }
+        tasksByStatus.put(TaskStatus.TODO, taskStats.getTodoCount());
+        tasksByStatus.put(TaskStatus.IN_PROGRESS, taskStats.getInProgressCount());
+        tasksByStatus.put(TaskStatus.COMPLETED, taskStats.getCompletedCount());
 
         return new DashboardResponse(
                 projectMemberRepository.countByUserId(userId),
-                taskRepository.countByAssignedToId(userId),
-                taskRepository.countByAssignedToIdAndStatus(userId, TaskStatus.COMPLETED),
-                taskRepository.countByAssignedToIdAndDueDateBeforeAndStatusNot(
-                        userId,
-                        today,
-                        TaskStatus.COMPLETED
-                ),
-                taskRepository.countByAssignedToIdAndDueDateBetweenAndStatusNot(
-                        userId,
-                        today,
-                        today.plusDays(DUE_SOON_DAYS),
-                        TaskStatus.COMPLETED
-                ),
+                taskStats.getTotalCount(),
+                taskStats.getCompletedCount(),
+                taskStats.getOverdueCount(),
+                taskStats.getDueSoonCount(),
                 tasksByStatus,
                 taskService.upcoming(userId, UPCOMING_LIMIT),
                 projectService.list(
